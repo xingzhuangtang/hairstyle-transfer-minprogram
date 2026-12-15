@@ -57,6 +57,16 @@ except ImportError as e:
     SketchConverter = None
     print(f"⚠️  素描转换模块不可用: {e}")
 
+# 导入AI发型生成模块
+try:
+    from ai_hairstyle_generator import AIHairstyleGenerator
+
+    AI_HAIRSTYLE_AVAILABLE = True
+except ImportError as e:
+    AI_HAIRSTYLE_AVAILABLE = False
+    AIHairstyleGenerator = None
+    print(f"⚠️  AI发型生成模块不可用: {e}")
+
 # 导入API蓝图
 try:
     from api import api_bp
@@ -244,6 +254,67 @@ def ensure_image_resolution(image_url, max_size=1990):
     except Exception as e:
         print(f"   ⚠️ 图片分辨率检查失败: {e}，使用原始图片")
         return image_url
+
+
+def process_hairstyle_reference_image(image_url):
+    """
+    处理发型参考图：下载、调整尺寸、增强清晰度
+    返回处理后的本地路径
+    """
+    import cv2
+    import numpy as np
+    from urllib.parse import urlparse
+
+    try:
+        # 下载图片
+        print(f"   📥 下载参考图: {image_url}")
+        if image_url.startswith("http"):
+            response = requests.get(image_url, timeout=30)
+            if response.status_code != 200:
+                print(f"   ⚠️ 下载失败: {response.status_code}")
+                return None
+            img_array = np.frombuffer(response.content, np.uint8)
+            img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        else:
+            # 本地路径
+            img = cv2.imread(image_url)
+
+        if img is None:
+            print(f"   ⚠️ 图片解码失败")
+            return None
+
+        # 调整尺寸到 512x512（高质量缩略图）
+        target_size = 512
+        h, w = img.shape[:2]
+
+        # 保持宽高比，缩放后居中裁剪
+        scale = target_size / min(h, w)
+        new_w, new_h = int(w * scale), int(h * scale)
+        img_resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
+
+        # 居中裁剪到正方形
+        start_x = (new_w - target_size) // 2
+        start_y = (new_h - target_size) // 2
+        img_cropped = img_resized[start_y:start_y + target_size, start_x:start_x + target_size]
+
+        # 增强清晰度（USM锐化）
+        gaussian = cv2.GaussianBlur(img_cropped, (0, 0), 3)
+        img_sharpened = cv2.addWeighted(img_cropped, 1.5, gaussian, -0.5, 0)
+
+        # 保存到专用目录
+        output_dir = os.path.join(app.config["UPLOAD_FOLDER"], "hairstyle_refs_custom")
+        os.makedirs(output_dir, exist_ok=True)
+
+        filename = f"custom_ref_{uuid.uuid4().hex[:8]}.png"
+        output_path = os.path.join(output_dir, filename)
+        cv2.imwrite(output_path, img_sharpened, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+
+        print(f"   ✅ 参考图处理完成: {filename} ({target_size}x{target_size})")
+        return f"/static/uploads/hairstyle_refs_custom/{filename}"
+
+    except Exception as e:
+        print(f"   ❌ 处理参考图失败: {e}")
+        return None
 
 
 def save_upload_file(file, prefix="image"):
@@ -1001,6 +1072,356 @@ def transfer_hairstyle():
                 "detail": "请上传包含清晰人脸的正面照片，确保光线充足、人脸完整无遮挡。"
             }), 400
         
+        return jsonify({"error": f"处理失败: {str(e)}"}), 500
+
+
+@app.route("/api/ai-hairstyle/suggestions", methods=["GET"])
+@login_required
+def get_hairstyle_suggestions():
+    """返回推荐发型列表（默认 + 用户自定义，用户可覆盖默认）"""
+    from models import UserHairstyleSuggestion
+
+    default_suggestions = [
+        {"name": "前刺发型", "description": "前刺短发，刘海向前竖起，利落帅气", "reference_image": ""},
+        {"name": "羊毛卷", "description": "小卷度羊毛卷，蓬松自然，复古时尚", "reference_image": ""},
+        {"name": "纹理烫", "description": "自然纹理烫发，柔和卷度，韩系风格", "reference_image": ""},
+        {"name": "背头发型", "description": "大背头，梳理整齐，商务精英范", "reference_image": ""},
+        {"name": "中分长发", "description": "中分长发，自然垂落，文艺气质", "reference_image": ""},
+        {"name": "寸头", "description": "超短寸头，干净利落，硬汉风格", "reference_image": ""},
+        {"name": "法式卷", "description": "法式慵懒卷发，浪漫蓬松，优雅随性", "reference_image": ""},
+        {"name": "侧分短发", "description": "侧分短发，清爽干练，日常百搭", "reference_image": ""},
+    ]
+
+    user = g.current_user
+    user_suggestions = UserHairstyleSuggestion.query.filter_by(user_id=user.id).order_by(UserHairstyleSuggestion.sort_order).all()
+
+    # 构建覆盖映射
+    overrides = {}
+    pure_customs = []
+    for s in user_suggestions:
+        ref_img = ""
+        if s.reference_image:
+            ref_img = get_full_url(s.reference_image) if s.reference_image.startswith("/static/") else s.reference_image
+        item = {
+            "id": s.id,
+            "name": s.name,
+            "description": s.name,
+            "reference_image": ref_img,
+            "is_custom": True,
+            "overrides_default": s.overrides_default
+        }
+        if s.overrides_default:
+            overrides[s.overrides_default] = item
+        else:
+            pure_customs.append(item)
+
+    # 应用覆盖
+    result = []
+    for s in default_suggestions:
+        if s["name"] in overrides:
+            result.append(overrides[s["name"]])
+        else:
+            s["is_custom"] = False
+            s["overrides_default"] = None
+            result.append(s)
+
+    # 添加纯自定义发型
+    result.extend(pure_customs)
+
+    return jsonify({"success": True, "suggestions": result})
+
+
+@app.route("/api/ai-hairstyle/suggestions", methods=["POST"])
+@login_required
+def add_hairstyle_suggestion():
+    """添加自定义发型"""
+    from models import UserHairstyleSuggestion
+
+    user = g.current_user
+    json_data = request.get_json(silent=True)
+    if not json_data:
+        return jsonify({"error": "请提供数据"}), 400
+
+    name = json_data.get("name", "").strip()
+    if not name:
+        return jsonify({"error": "请输入发型名称"}), 400
+    if len(name) > 20:
+        return jsonify({"error": "发型名称不能超过20个字"}), 400
+
+    max_count = 20
+    current_count = UserHairstyleSuggestion.query.filter_by(user_id=user.id).count()
+    if current_count >= max_count:
+        return jsonify({"error": f"最多只能添加{max_count}个自定义发型"}), 400
+
+    reference_image = json_data.get("reference_image", "")
+    if reference_image:
+        # 如果已经是 OSS URL 或 http URL，直接使用
+        if reference_image.startswith("http"):
+            print(f"\n🖼️  使用已有 URL: {reference_image}")
+        else:
+            print(f"\n🖼️  处理参考图...")
+            processed_path = process_hairstyle_reference_image(reference_image)
+            if processed_path:
+                reference_image = processed_path
+            else:
+                reference_image = None
+
+    max_order = db.session.query(db.func.max(UserHairstyleSuggestion.sort_order)).filter_by(user_id=user.id).scalar() or 0
+
+    overrides_default = json_data.get("overrides_default")
+
+    suggestion = UserHairstyleSuggestion(
+        user_id=user.id,
+        name=name,
+        reference_image=reference_image,
+        sort_order=max_order + 1,
+        overrides_default=overrides_default
+    )
+    db.session.add(suggestion)
+    db.session.commit()
+
+    ref_img = ""
+    if suggestion.reference_image:
+        ref_img = get_full_url(suggestion.reference_image) if suggestion.reference_image.startswith("/static/") else suggestion.reference_image
+
+    return jsonify({
+        "success": True,
+        "suggestion": {
+            "id": suggestion.id,
+            "name": suggestion.name,
+            "reference_image": ref_img,
+            "is_custom": True
+        }
+    })
+
+
+@app.route("/api/ai-hairstyle/suggestions/<int:suggestion_id>", methods=["PUT"])
+@login_required
+def update_hairstyle_suggestion(suggestion_id):
+    """修改自定义发型"""
+    from models import UserHairstyleSuggestion
+
+    user = g.current_user
+    suggestion = UserHairstyleSuggestion.query.filter_by(id=suggestion_id, user_id=user.id).first()
+    if not suggestion:
+        return jsonify({"error": "发型不存在"}), 404
+
+    json_data = request.get_json(silent=True)
+    if not json_data:
+        return jsonify({"error": "请提供数据"}), 400
+
+    name = json_data.get("name", "").strip()
+    if not name:
+        return jsonify({"error": "请输入发型名称"}), 400
+    if len(name) > 20:
+        return jsonify({"error": "发型名称不能超过20个字"}), 400
+
+    suggestion.name = name
+
+    if "reference_image" in json_data:
+        reference_image = json_data["reference_image"]
+        if reference_image:
+            # 如果已经是 OSS URL 或 http URL，直接使用
+            if reference_image.startswith("http"):
+                print(f"\n🖼️  使用已有 URL: {reference_image}")
+            else:
+                print(f"\n🖼️  处理参考图...")
+                processed_path = process_hairstyle_reference_image(reference_image)
+                if processed_path:
+                    reference_image = processed_path
+                else:
+                    reference_image = None
+        else:
+            reference_image = None
+        suggestion.reference_image = reference_image
+
+    if "overrides_default" in json_data:
+        suggestion.overrides_default = json_data["overrides_default"]
+
+    db.session.commit()
+
+    ref_img = ""
+    if suggestion.reference_image:
+        ref_img = get_full_url(suggestion.reference_image) if suggestion.reference_image.startswith("/static/") else suggestion.reference_image
+
+    return jsonify({
+        "success": True,
+        "suggestion": {
+            "id": suggestion.id,
+            "name": suggestion.name,
+            "reference_image": ref_img,
+            "is_custom": True
+        }
+    })
+
+
+@app.route("/api/ai-hairstyle/suggestions/<int:suggestion_id>", methods=["DELETE"])
+@login_required
+def delete_hairstyle_suggestion(suggestion_id):
+    """删除自定义发型"""
+    from models import UserHairstyleSuggestion
+
+    user = g.current_user
+    suggestion = UserHairstyleSuggestion.query.filter_by(id=suggestion_id, user_id=user.id).first()
+    if not suggestion:
+        return jsonify({"error": "发型不存在"}), 404
+
+    db.session.delete(suggestion)
+    db.session.commit()
+    return jsonify({"success": True})
+
+
+@app.route("/api/ai-hairstyle/generate", methods=["POST"])
+@login_required
+@monitor_performance
+def generate_ai_hairstyle():
+    """AI一句话生成发型"""
+    try:
+        logger.info("\n✨ 收到AI发型生成请求")
+
+        if not AI_HAIRSTYLE_AVAILABLE:
+            return jsonify({"error": "AI发型生成模块不可用，请检查DASHSCOPE_API_KEY配置"}), 501
+
+        json_data = request.get_json(silent=True)
+        if not json_data:
+            return jsonify({"error": "请提供JSON格式数据"}), 400
+
+        customer_image = json_data.get("customer_image")
+        description = json_data.get("description", "").strip()
+        reference_image = json_data.get("reference_image", "").strip()
+
+        if not customer_image:
+            return jsonify({"error": "请上传你的照片"}), 400
+        if not description:
+            return jsonify({"error": "请描述你想要的发型"}), 400
+        if len(description) > 100:
+            return jsonify({"error": "发型描述不能超过超过100个字符"}), 400
+
+        print(f"\n✨ AI发型生成:")
+        print(f"   描述: {description}")
+        print(f"   图片: {customer_image[:80]}...")
+        if reference_image:
+            print(f"   参考图: {reference_image[:80]}...")
+
+        # 余额检查
+        if AUTH_AVAILABLE and DB_AVAILABLE:
+            user = g.current_user
+            hair_service = HairService()
+            required_hairs = hair_service.calculate_cost(user, "ai_hairstyle")
+
+            if not user.has_enough_hairs(required_hairs):
+                return jsonify({
+                    "error": "余额不足",
+                    "message": f"需要 {required_hairs} 发丝，当前余额 {user.get_total_hairs()} 发丝",
+                    "required": required_hairs,
+                    "available": user.get_total_hairs(),
+                }), 400
+
+            print(f"💰 余额检查通过: 需要 {required_hairs} 发丝")
+
+        # 确保图片在OSS上
+        if customer_image.startswith("http://") or customer_image.startswith("https://"):
+            image_url = customer_image
+            # 尝试下载到本地以供base64编码
+            local_file_path = None
+            filename = customer_image.split("/")[-1]
+            local_path = os.path.join(app.config["UPLOAD_FOLDER"], filename)
+            if not os.path.exists(local_path):
+                try:
+                    import requests as req
+                    resp = req.get(customer_image, timeout=30)
+                    if resp.status_code == 200:
+                        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+                        with open(local_path, "wb") as f:
+                            f.write(resp.content)
+                        local_file_path = local_path
+                except Exception as e:
+                    print(f"   ⚠️ 下载图片到本地失败: {e}")
+            else:
+                local_file_path = local_path
+        else:
+            local_file_path = os.path.join(app.config["UPLOAD_FOLDER"], customer_image.split("/")[-1])
+            image_url = upload_to_oss(local_file_path)
+
+        # 调用AI发型生成器（人脸融合方案）
+        print(f"\n🔧 调试信息:")
+        print(f"   reference_image 变量值：'{reference_image}'")
+        print(f"   reference_image 长度：{len(reference_image) if reference_image else 0}")
+        
+        generator = AIHairstyleGenerator()
+        result_url_remote, info = generator.generate(
+            customer_image_url=image_url,
+            description=description,
+            local_customer_path=local_file_path,
+            reference_image_url=reference_image if reference_image else None,
+        )
+
+        if not result_url_remote:
+            error_msg = info.get("error", "生成失败")
+            return jsonify({"error": error_msg}), 500
+
+        # 下载结果到本地
+        import requests as req
+        result_filename = f"ai_hairstyle_{uuid.uuid4().hex[:8]}.png"
+        result_local_path = os.path.join(app.config["RESULT_FOLDER"], result_filename)
+        os.makedirs(app.config["RESULT_FOLDER"], exist_ok=True)
+
+        resp = req.get(result_url_remote, timeout=60)
+        if resp.status_code == 200:
+            with open(result_local_path, "wb") as f:
+                f.write(resp.content)
+        else:
+            return jsonify({"error": "下载生成结果失败"}), 500
+
+        result_url = get_full_url(f"/static/results/{result_filename}")
+
+        # 扣费
+        task_id = str(uuid.uuid4())
+        consume_result = None
+        if AUTH_AVAILABLE and DB_AVAILABLE:
+            user = g.current_user
+            hair_service = HairService()
+            consume_result = hair_service.consume_hairs(
+                user=user,
+                service_type="ai_hairstyle",
+                task_id=task_id,
+                result_url=result_url,
+                original_hair_url=None,
+                customer_image_url=customer_image,
+            )
+            cost = consume_result.get("hairs_consumed", 0) if consume_result["success"] else 60
+        else:
+            cost = 60
+
+        response_data = {
+            "success": True,
+            "result_url": result_url,
+            "cost": cost,
+            "task_id": task_id,
+            "expanded_prompt": info.get("expanded_prompt", ""),
+        }
+
+        if consume_result and consume_result["success"]:
+            response_data["hairs_consumed"] = consume_result["hairs_consumed"]
+            response_data["remaining_scissor"] = consume_result["remaining_scissor"]
+            response_data["remaining_comb"] = consume_result["remaining_comb"]
+            response_data["remaining_total"] = consume_result["remaining_total"]
+
+        return jsonify(response_data)
+
+    except Exception as e:
+        logger.error(f"❌ AI发型生成失败: {e}", exc_info=True)
+        print(f"❌ AI发型生成失败: {e}")
+        import traceback
+        traceback.print_exc()
+
+        error_str = str(e)
+        if "未检测到人脸" in error_str or "no face" in error_str.lower():
+            return jsonify({
+                "error": "图片中未检测到人脸",
+                "detail": "请确保上传的照片中包含清晰的人脸，建议使用正面照。"
+            }), 400
+
         return jsonify({"error": f"处理失败: {str(e)}"}), 500
 
 

@@ -1,0 +1,131 @@
+<view class="container">
+  <!-- 步骤1：上传照片 -->
+  <view class="section">
+    <view class="section-title">{{tUploadPhoto}}</view>
+    <view class="section-tip">{{tUploadTip}}</view>
+    <view class="upload-box" bindtap="chooseImage">
+      <image wx:if="{{customerUrl}}" class="preview-image" src="{{customerUrl}}" mode="aspectFill" show-menu-by-longpress></image>
+      <view wx:else class="upload-placeholder">
+        <image class="upload-icon" src="/images/icons/upload.png"></image>
+        <text class="upload-text">{{tUploadPhoto}}</text>
+      </view>
+      <image wx:if="{{customerUrl}}" class="delete-icon" src="/images/icons/close.png" catchtap="deleteImage"></image>
+    </view>
+  </view>
+
+  <!-- 步骤2：描述发型 -->
+  <view class="section">
+    <view class="section-title">{{tInputLabel}}</view>
+    <textarea
+      class="description-input"
+      placeholder="{{tInputPlaceholder}}"
+      maxlength="100"
+      auto-height
+      value="{{description}}"
+      bindinput="onDescriptionInput"
+    ></textarea>
+  </view>
+
+  <!-- 热门发型推荐 -->
+  <view class="section">
+    <view class="section-title">{{tSuggestions}}</view>
+    <scroll-view class="suggestions-scroll" scroll-x>
+      <view class="suggestions-list">
+        <view
+          wx:for="{{suggestions}}"
+          wx:key="name"
+          class="suggestion-card {{description === item.name ? 'active' : ''}} {{item.is_custom ? 'custom' : ''}}"
+          bindtap="selectSuggestion"
+          bindlongpress="onSuggestionLongPress"
+          data-id="{{item.id}}"
+          data-name="{{item.name}}"
+          data-reference="{{item.reference_image}}"
+          data-is-custom="{{item.is_custom}}"
+          data-overrides-default="{{item.overrides_default}}"
+        >
+          <image wx:if="{{item.reference_image}}" class="suggestion-thumb" src="{{item.reference_image}}" mode="aspectFill"></image>
+          <image wx:else class="suggestion-thumb" src="/images/icons/robot.png" mode="aspectFit"></image>
+          <text class="suggestion-name">{{item.name}}</text>
+          <view wx:if="{{item.is_custom}}" class="custom-badge">自</view>
+        </view>
+        <view class="suggestion-card add-card" bindtap="showAddDialog">
+          <view class="suggestion-thumb add-thumb">+</view>
+          <text class="suggestion-name">{{tAddCustom}}</text>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+
+  <!-- 编辑/添加发型底部面板 -->
+  <view class="edit-panel-mask" wx:if="{{showEditDialog}}" bindtap="closeEditDialog"></view>
+  <view class="edit-panel {{showEditDialog ? 'show' : ''}}">
+    <view class="edit-panel-handle"></view>
+    <view class="edit-panel-title">{{editingSuggestion ? tEditHairstyle : tAddCustom}}</view>
+    <input class="edit-panel-input" placeholder="{{tInputHairstylePlaceholder}}" value="{{editName}}" bindinput="onEditNameInput" maxlength="20" focus="{{inputFocus}}" confirm-type="done" bindconfirm="confirmEdit" adjust-position="{{false}}" />
+    <view class="edit-panel-reference">
+      <text class="edit-panel-reference-label">参考图（可选）</text>
+      <view class="edit-reference-upload" bindtap="chooseEditReferenceImage">
+        <image wx:if="{{editReferenceDisplayUrl}}" class="edit-reference-preview" src="{{editReferenceDisplayUrl}}" mode="aspectFill"></image>
+        <view wx:else class="edit-reference-placeholder">
+          <text class="edit-reference-plus">+</text>
+        </view>
+        <image wx:if="{{editReferenceDisplayUrl}}" class="edit-reference-delete" src="/images/icons/close.png" catchtap="deleteEditReferenceImage"></image>
+      </view>
+    </view>
+    <view class="edit-panel-actions">
+      <button class="edit-panel-btn cancel" bindtap="closeEditDialog">取消</button>
+      <button class="edit-panel-btn confirm" bindtap="confirmEdit">确定</button>
+    </view>
+  </view>
+
+  <!-- 自定义参考图上传 -->
+  <view class="section">
+    <view class="section-title">{{tReferencePhoto}}</view>
+    <view class="section-tip">{{tReferenceTip}}</view>
+    <view class="upload-box small" bindtap="chooseReferenceImage">
+      <image wx:if="{{referenceDisplayUrl}}" class="preview-image" src="{{referenceDisplayUrl}}" mode="aspectFill" show-menu-by-longpress></image>
+      <view wx:else class="upload-placeholder">
+        <image class="upload-icon" src="/images/icons/upload.png"></image>
+        <text class="upload-text">{{tUploadReference}}</text>
+      </view>
+      <image wx:if="{{referenceDisplayUrl}}" class="delete-icon" src="/images/icons/close.png" catchtap="deleteReferenceImage"></image>
+    </view>
+  </view>
+
+  <!-- 生成按钮 -->
+  <view class="action-section">
+    <button class="generate-btn {{(!customerUrl || !description) ? 'disabled' : ''}}" bindtap="generate" disabled="{{generating || !customerUrl || !description}}">
+      <text wx:if="{{!generating}}">{{tGenerate}} ({{isVip ? tCostVip : tCost}})</text>
+      <text wx:else>{{tGenerating}}</text>
+    </button>
+    <view class="generating-tip" wx:if="{{generating}}">{{tGeneratingTip}}</view>
+  </view>
+
+  <!-- 结果展示 -->
+  <view class="result-section" wx:if="{{resultUrl}}">
+    <view class="result-title">{{tResultTitle}}</view>
+    <view class="result-compare">
+      <view class="result-item">
+        <text class="result-label">{{tOriginalTitle}}</text>
+        <image class="result-image" src="{{customerUrl}}" mode="aspectFit" show-menu-by-longpress bindtap="previewImage" data-url="{{customerUrl}}"></image>
+      </view>
+      <view class="result-item">
+        <text class="result-label">{{tResultTitle}}</text>
+        <image class="result-image" src="{{resultUrl}}" mode="aspectFit" show-menu-by-longpress bindtap="previewImage" data-url="{{resultUrl}}"></image>
+      </view>
+    </view>
+    <view class="result-actions">
+      <button class="action-btn save-btn" bindtap="saveResult">{{tSaveResult}}</button>
+      <button class="action-btn regen-btn" bindtap="regenerate">{{tRegenerate}}</button>
+    </view>
+  </view>
+
+  <!-- 加载遮罩 -->
+  <view class="loading-mask" wx:if="{{generating}}">
+    <view class="loading-content">
+      <view class="loading-spinner"></view>
+      <text class="loading-text">{{tGenerating}}</text>
+      <text class="loading-sub">{{tGeneratingTip}}</text>
+    </view>
+  </view>
+</view>

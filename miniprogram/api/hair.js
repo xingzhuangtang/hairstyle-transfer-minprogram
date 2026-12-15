@@ -1,7 +1,7 @@
 /**
  * 发型迁移相关API
  */
-import { post, get } from '../utils/request.js'
+import { post, get, put, del } from '../utils/request.js'
 
 /**
  * 提取发型
@@ -65,6 +65,41 @@ export function generateDrawingVideo(data) {
     return post('/api/drawing-video/generate', data, { timeout: 300000 })
 }
 
+/**
+ * AI一句话生成发型
+ */
+export function generateAIHairstyle(data) {
+    return post('/api/ai-hairstyle/generate', data, { timeout: 300000 })
+}
+
+/**
+ * 获取推荐发型列表
+ */
+export function getHairstyleSuggestions() {
+    return get('/api/ai-hairstyle/suggestions')
+}
+
+/**
+ * 添加自定义发型
+ */
+export function addHairstyleSuggestion(data) {
+    return post('/api/ai-hairstyle/suggestions', data)
+}
+
+/**
+ * 修改自定义发型
+ */
+export function updateHairstyleSuggestion(id, data) {
+    return put(`/api/ai-hairstyle/suggestions/${id}`, data)
+}
+
+/**
+ * 删除自定义发型
+ */
+export function deleteHairstyleSuggestion(id) {
+    return del(`/api/ai-hairstyle/suggestions/${id}`)
+}
+
 export default {
     extractHair,
     transferHair,
@@ -73,5 +108,10 @@ export default {
     getHistoryRecords,
     downloadHistoryImage,
     getLatestSketch,
-    generateDrawingVideo
+    generateDrawingVideo,
+    generateAIHairstyle,
+    getHairstyleSuggestions,
+    addHairstyleSuggestion,
+    updateHairstyleSuggestion,
+    deleteHairstyleSuggestion
 }

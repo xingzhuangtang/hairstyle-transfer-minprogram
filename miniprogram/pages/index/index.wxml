@@ -49,6 +49,16 @@
     </view>
   </view>
 
+  <!-- AI一句话生成发型入口 -->
+  <view class="ai-entry-card" bindtap="goToAIHairstyle">
+    <view class="ai-entry-left">
+      <text class="ai-entry-badge">NEW</text>
+      <text class="ai-entry-title">{{tIndexAITitle}}</text>
+      <text class="ai-entry-desc">{{tIndexAIDesc}}</text>
+    </view>
+    <view class="ai-entry-arrow">></view>
+  </view>
+
   <!-- 图片上传区域 -->
   <view class="upload-section">
     <!-- 发型参考图 -->

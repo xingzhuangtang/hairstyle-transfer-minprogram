@@ -20,7 +20,8 @@
     "pages/refund-admin/refund-admin",
     "pages/customer-admin/customer-admin",
     "pages/monitor/monitor",
-    "pages/drawing-video/drawing-video"
+    "pages/drawing-video/drawing-video",
+    "pages/ai-hairstyle/ai-hairstyle"
   ],
   "window": {
     "backgroundTextStyle": "light",

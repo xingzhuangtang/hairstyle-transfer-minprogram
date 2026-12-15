@@ -102,6 +102,8 @@ Page({
     tIndexHairstyleRef: '发型参考图',
     tIndexCustomerPhoto: '客户照片',
     tIndexClickUpload: '点击上传图片',
+    tIndexAITitle: 'AI一句话生成发型',
+    tIndexAIDesc: '上传照片 + 描述发型，AI自动生成',
     tIndexProcessingMode: '处理模式',
     tIndexModelVersion: '模型版本',
     tIndexFaceFusion: '脸型融合度',
@@ -188,6 +190,8 @@ Page({
       tIndexHairstyleRef: t('index.hairstyleRef'),
       tIndexCustomerPhoto: t('index.customerPhoto'),
       tIndexClickUpload: t('index.clickUpload'),
+      tIndexAITitle: t('index.aiTitle'),
+      tIndexAIDesc: t('index.aiDesc'),
       tIndexProcessingMode: t('index.processingMode'),
       tIndexModelVersion: t('index.modelVersion'),
       tIndexFaceFusion: t('index.faceFusion'),
@@ -1146,6 +1150,12 @@ Page({
   goToLogin() {
     wx.navigateTo({
       url: '/pages/login/login'
+    })
+  },
+
+  goToAIHairstyle() {
+    wx.navigateTo({
+      url: '/pages/ai-hairstyle/ai-hairstyle'
     })
   },
 

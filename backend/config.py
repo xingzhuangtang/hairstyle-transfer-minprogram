@@ -198,6 +198,7 @@ NORMAL_SERVICE_PRICING = {
     "step2_sketch": 88,         # 分步模式第 2 步 (素描)
     "drawing_video": 200,       # 手绘视频（帧合成）
     "drawing_video_creative": 800,  # AI创意视频（DashScope）
+    "ai_hairstyle": 88,             # AI一句话生成发型（RunningHub）
 }
 
 # 陪跑会员服务价格 (约5折优惠)
@@ -215,6 +216,7 @@ VIP_SERVICE_PRICING = {
     "step2_sketch": 46,         # 分步模式第 2 步
     "drawing_video": 100,       # 手绘视频（帧合成）
     "drawing_video_creative": 600,  # AI创意视频（DashScope）
+    "ai_hairstyle": 46,             # AI一句话生成发型（约5折）
 }
 
 # 统一收费规则引用 (根据用户类型动态选择)

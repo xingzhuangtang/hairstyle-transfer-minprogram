@@ -809,6 +809,38 @@ class FinancialRecord(db.Model):
         }
 
 
+class UserHairstyleSuggestion(db.Model):
+    """用户自定义发型推荐"""
+    __tablename__ = 'user_hairstyle_suggestions'
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.BigInteger, db.ForeignKey('users.id'), nullable=False, comment='用户ID')
+    name = db.Column(db.String(50), nullable=False, comment='发型名称')
+    reference_image = db.Column(db.String(500), nullable=True, comment='参考图URL')
+    sort_order = db.Column(db.Integer, default=0, comment='排序')
+    overrides_default = db.Column(db.String(50), nullable=True, comment='覆盖的默认发型名称')
+    created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
+
+    user = db.relationship('User', backref=db.backref('hairstyle_suggestions', lazy='dynamic'))
+
+    __table_args__ = (
+        Index('idx_user_id', 'user_id'),
+        Index('idx_overrides_default', 'overrides_default'),
+        {'comment': '用户自定义发型推荐'}
+    )
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'name': self.name,
+            'reference_image': self.reference_image,
+            'sort_order': self.sort_order,
+            'overrides_default': self.overrides_default,
+            'created_at': self.created_at.isoformat() if self.created_at else None
+        }
+
+
 # ==================== 认证服务 ====================
 
 class AuthService:

@@ -1,4 +1,4 @@
-export const API_BASE_URL = "https://xn--gmq63iba0780e.com"
+export const API_BASE_URL = "http://localhost:5003"
 
 // 存储键位定义
 export const STORAGE_KEYS = {
@@ -16,7 +16,8 @@ export const PRICING = {
     sketch: 88,
     combined: 88,
     drawingVideo: 200,
-    drawingVideoCreative: 800
+    drawingVideoCreative: 800,
+    aiHairstyle: 88
   },
   vip: {
     hairSegment: 10,
@@ -24,7 +25,8 @@ export const PRICING = {
     sketch: 46,
     combined: 46,
     drawingVideo: 100,
-    drawingVideoCreative: 600
+    drawingVideoCreative: 600,
+    aiHairstyle: 46
   }
 }
 
@@ -33,7 +35,8 @@ export const SERVICE_TYPES = {
   HAIR_SEGMENT: 'hair_segment',
   FACE_MERGE: 'face_merge',
   SKETCH: 'sketch',
-  COMBINED: 'combined'
+  COMBINED: 'combined',
+  AI_HAIRSTYLE: 'ai_hairstyle'
 }
 
 // 模型版本
