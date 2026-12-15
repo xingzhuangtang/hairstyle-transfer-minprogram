@@ -1,4 +1,4 @@
-export const API_BASE_URL = "http://localhost:5003"
+export const API_BASE_URL = "http://192.168.1.2:5003"
 
 // 存储键位定义
 export const STORAGE_KEYS = {
@@ -72,11 +72,11 @@ export const MEMBER_LEVEL_NAMES = {
   normal: '普通用户'
 }
 
-// 余额不足自动赠送配置
+// 余额不足自动赠送配置（已取消自动赠送）
 export const INSUFFICIENT_BONUS_CONFIG = {
-  checkAfterHours: 4,        // 4 小时后检查
-  cooldownHours: 4,          // 4 小时间隔
-  maxBonusTimesPerYear: 36,  // 36 次/年上限
-  normalUserBonus: 188,      // 普通用户赠送量
-  vipUserBonus: 98       // VIP 用户赠送量
+  checkAfterHours: 0,        // 已取消自动赠送
+  cooldownHours: 0,          // 已取消自动赠送
+  maxBonusTimesPerYear: 0,   // 已取消自动赠送
+  normalUserBonus: 0,        // 已取消自动赠送
+  vipUserBonus: 0            // 已取消自动赠送
 }

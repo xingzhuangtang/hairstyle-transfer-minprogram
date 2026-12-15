@@ -4,8 +4,8 @@ module.exports = {
     "desc": "AI智能发型虚拟试戴",
     "paymentSuccess": "支付成功",
     "paymentSuccessContent": "您的订单已支付完成",
-    "guestBonusTitle": "游客额度续期",
-    "guestBonusContent": "您的游客免费额度已续期，{hairs}根发丝已到账"
+    "guestBonusTitle": "游客免费体验",
+    "guestBonusContent": "您的游客免费发丝已到账，{hairs}根发丝可免费生成 2 次"
   },
   "common": {
     "save": "保存",
@@ -153,11 +153,11 @@ module.exports = {
     "processing": "综合处理中...",
     "transferring": "迁移发型中...",
     "balanceNotEnough": "余额不足",
-    "guestBonus": "完成新用户注册，领取 1000 根头发丝福利，或 4 小时后继续使用游客免费额度",
-    "normalTip1": "发丝不足，现在充值立即可用，或 4 小时后使用免费额度",
+    "guestBonus": "游客可免费生成 2 次，完成注册再送 3 次免费生成（264 发丝）",
+    "normalTip1": "发丝不足，充值 10 元约可生成 11 次，或升级会员享半价",
     "normalTip2": "升级会员更实惠哦！等你啊 baby！",
-    "annualLimitTip": "本年度免费额度已用完，请充值消费",
-    "annualLimitJoke": "Baby 难道你用了 36 计嘛！？还没等到你的到来？？？请记住升级会员更实惠哦！等你啊 baby！！！",
+    "annualLimitTip": "免费额度已用完，充值后即可继续生成",
+    "annualLimitJoke": "升级会员更实惠哦！等你啊 baby！！！",
     "loginPrompt": "登录后即可使用全部功能，消耗发丝扣费，是否立即登录？",
     "imageLoadFail": "图片加载失败",
     "generating": "处理中...",

@@ -4,8 +4,8 @@ module.exports = {
     "desc": "AI-powered Virtual Hairstyle Try-On",
     "paymentSuccess": "Payment Successful",
     "paymentSuccessContent": "Your order has been paid successfully",
-    "guestBonusTitle": "Guest Quota Renewed",
-    "guestBonusContent": "Your free guest quota has been renewed. {hairs} hairs credited."
+    "guestBonusTitle": "Free Guest Trial",
+    "guestBonusContent": "Your free guest hairs have arrived. {hairs} hairs cover 2 free generations."
   },
   "common": {
     "save": "Save",
@@ -153,11 +153,11 @@ module.exports = {
     "processing": "Processing...",
     "transferring": "Transferring hairstyle...",
     "balanceNotEnough": "Insufficient Balance",
-    "guestBonus": "Register as a new user to claim 1,000 free hairs, or continue using guest quota in 4 hours",
-    "normalTip1": "Out of hairs. Recharge now for instant use, or use free quota in 4 hours",
+    "guestBonus": "Guests get 2 free generations. Register to receive 3 more free generations (264 hairs).",
+    "normalTip1": "Out of hairs. Recharge ¥10 for about 11 generations, or upgrade to membership for half price.",
     "normalTip2": "Upgrading to member is more cost-effective! Waiting for you, baby!",
-    "annualLimitTip": "Annual free quota exhausted. Please recharge.",
-    "annualLimitJoke": "Did Baby use all 36 strategies!? Still haven't seen you come??? Remember, upgrading to member is more cost-effective! Waiting for you, baby!!!",
+    "annualLimitTip": "Your free quota is used up. Recharge to keep generating.",
+    "annualLimitJoke": "Upgrading to member is more cost-effective! Waiting for you, baby!!!",
     "loginPrompt": "Log in to access all features. Hairs will be deducted. Log in now?",
     "imageLoadFail": "Image load failed",
     "generating": "Processing...",

@@ -15,19 +15,19 @@ class AccountService:
 
     def __init__(self):
         self.config = get_config()
-        # 注册赠送头发丝数量
-        self.register_bonus_hairs = 1000
-        # 普通用户 4 小时未充值赠送数量
-        self.normal_user_bonus_hairs = 188
-        # 陪跑用户 4 小时未充值赠送数量
-        self.vip_user_bonus_hairs = 98
-        # 一年之内最多赠送次数
-        self.max_bonus_times_per_year = 36
+        # 注册赠送头发丝数量（约 3 次 AI 生成）
+        self.register_bonus_hairs = 264
+        # 已取消余额不足自动赠送
+        self.normal_user_bonus_hairs = 0
+        # 已取消余额不足自动赠送
+        self.vip_user_bonus_hairs = 0
+        # 一年之内最多赠送次数（0 = 取消自动赠送）
+        self.max_bonus_times_per_year = 0
 
         # 访客模式配置
-        self.guest_initial_bonus = GUEST_MODE_CONFIG.get('initial_bonus', 198)
-        self.guest_auto_renew_bonus = GUEST_MODE_CONFIG.get('auto_renew_bonus', 198)
-        self.guest_max_bonus_per_year = GUEST_MODE_CONFIG.get('max_bonus_per_year', 9)
+        self.guest_initial_bonus = GUEST_MODE_CONFIG.get('initial_bonus', 176)
+        self.guest_auto_renew_bonus = GUEST_MODE_CONFIG.get('auto_renew_bonus', 0)
+        self.guest_max_bonus_per_year = GUEST_MODE_CONFIG.get('max_bonus_per_year', 1)
 
     def register_user(self, user):
         """
@@ -291,7 +291,7 @@ class AccountService:
 
     def grant_guest_initial_bonus(self, user):
         """
-        授予游客首次免费额度（198 根梳子发丝）
+        授予游客首次免费额度（176 根梳子发丝，约 2 次 AI 生成）
 
         Args:
             user: 用户对象（guest 类型）
@@ -317,7 +317,7 @@ class AccountService:
                     'code': 'ALREADY_GRANTED'
                 }
 
-            # 赠送 198 根梳子发丝
+            # 赠送游客首次免费发丝（176 根）
             user.comb_hairs += self.guest_initial_bonus
             user.guest_bonus_used_count = 1
             user.last_guest_bonus_time = datetime.now()
@@ -395,7 +395,7 @@ class AccountService:
             if bonus_count >= self.guest_max_bonus_per_year:
                 return {
                     'action': 'register',
-                    'message': '本年度游客免费额度已用完，请完成新用户注册，领取额外 1000 根头发丝福利',
+                    'message': '游客免费额度已用完，请完成新用户注册，再送 3 次免费生成（264 根头发丝）',
                     'code': 'GUEST_BONUS_EXHAUSTED'
                 }
 
@@ -418,7 +418,7 @@ class AccountService:
 
             return {
                 'action': 'register_or_wait',
-                'message': f'完成新用户注册，领取{self.register_bonus_hairs}根头发丝福利，或 4 小时后继续使用游客免费额度',
+                'message': f'游客免费额度已用完，完成新用户注册，再送 3 次免费生成（{self.register_bonus_hairs}根头发丝）',
                 'next_check_time': reminder.next_check_time,
                 'record_id': reminder.id
             }
@@ -587,8 +587,8 @@ class AccountService:
             if bonus_count >= self.max_bonus_times_per_year:
                 return {
                     'action': 'recharge',
-                    'message': '本年度免费额度已用完，请充值消费',
-                    'vip_upgrade_message': 'Baby 难道你用了 36 计嘛！？还没等到你的到来？？？请记住升级会员更实惠哦！等你啊 baby！！！',
+                    'message': '免费额度已用完，充值 10 元约可生成 11 次，或升级会员享半价',
+                    'vip_upgrade_message': '升级会员更实惠哦！等你啊 baby！！！',
                     'annual_limit_reached': True
                 }
 
@@ -612,7 +612,7 @@ class AccountService:
 
             return {
                 'action': 'wait',
-                'message': '现在充值立即可用，或 4 小时后使用免费额度',
+                'message': '免费额度已用完，充值 10 元约可生成 11 次，或升级会员享半价',
                 'vip_upgrade_message': vip_upgrade_message,
                 'next_check_time': reminder.next_check_time,
                 'record_id': reminder.id,

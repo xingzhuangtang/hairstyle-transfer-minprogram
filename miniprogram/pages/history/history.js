@@ -42,6 +42,7 @@ Page({
     tHistoryServiceCombined: '一键生成',
     tHistoryServiceFmStep: '融合步骤',
     tHistoryServiceSkStep: '素描步骤',
+    tHistoryServiceAiHairstyle: 'AI发型',
     tHistoryExpired: '已过期',
     tHistoryDaysRemaining: '剩余{days}天',
     tHistoryHoursRemaining: '剩余{hours}小时',
@@ -135,6 +136,7 @@ Page({
       tHistoryServiceCombined: t('history.serviceCombined'),
       tHistoryServiceFmStep: t('history.serviceFmStep'),
       tHistoryServiceSkStep: t('history.serviceSkStep'),
+      tHistoryServiceAiHairstyle: t('history.serviceAiHairstyle'),
       tHistoryExpired: t('history.expired'),
       tHistoryDaysRemaining: t('history.daysRemaining'),
       tHistoryHoursRemaining: t('history.hoursRemaining'),
@@ -181,7 +183,8 @@ Page({
       sketch: this.data.tHistoryServiceSketch,
       combined: this.data.tHistoryServiceCombined,
       fm_step: this.data.tHistoryServiceFmStep,
-      sk_step: this.data.tHistoryServiceSkStep
+      sk_step: this.data.tHistoryServiceSkStep,
+      ai_hairstyle: this.data.tHistoryServiceAiHairstyle
     }
   },
 

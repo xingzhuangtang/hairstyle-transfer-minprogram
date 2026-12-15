@@ -124,17 +124,17 @@ class AuthService:
                 db.session.add(user)
                 db.session.commit()
                 is_new_user = True
-                print(f"✅ 新用户注册（微信待绑手机）: openid={openid}, nickname={nickname}, device_id={user.device_id}")
+                print(f"✅ 新用户注册（游客模式）: openid={openid}, nickname={nickname}, device_id={user.device_id}")
 
-                # 赠送新用户注册福利（1000 根梳子发丝）
+                # 游客首次赠送（176 根梳子发丝，约 2 次 AI 生成）
                 from account_service import AccountService
 
                 account_service = AccountService()
-                bonus_result = account_service.register_user(user)
-                if bonus_result['success']:
-                    print(f"✅ 新用户注册福利已发放：{bonus_result['bonus_hairs']}根梳子发丝")
+                bonus_result = account_service.grant_guest_initial_bonus(user)
+                if bonus_result.get('success'):
+                    print(f"✅ 游客体验金已发放：{bonus_result.get('hairs')}根梳子发丝")
                 else:
-                    print(f"⚠️ 新用户注册福利发放失败：{bonus_result.get('error')}")
+                    print(f"⚠️ 游客体验金发放失败：{bonus_result.get('error')}")
             else:
                 # 老用户登录，更新 openid/unionid 为当前微信会话的值
                 # 这样当用户换微信登录时，支付时使用的 openid 会是当前微信的

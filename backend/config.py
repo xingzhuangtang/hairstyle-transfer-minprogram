@@ -249,7 +249,7 @@ MEMBER_CONFIG = {
 # ============================================
 
 NEW_USER_BONUS = {
-    "comb_hairs": 1000,      # 赠送梳子发丝
+    "comb_hairs": 264,      # 注册赠送梳子发丝（约 3 次 AI 生成）
     "trigger": "注册完成"
 }
 
@@ -259,11 +259,11 @@ NEW_USER_BONUS = {
 # ============================================
 
 AUTO_GIFT_CONFIG = {
-    "check_after_hours": 4,        # 4 小时后检查
-    "max_gifts_per_year": 36,      # 年度上限 36 次
-    "cooldown_hours": 4,           # 赠送间隔 4 小时
-    "normal_user_bonus": 188,      # 普通用户赠送 188 根
-    "vip_user_bonus": 98,          # 陪跑会员赠送 98 根
+    "check_after_hours": 4,        # 已停用：不再自动赠送
+    "max_gifts_per_year": 0,       # 年度上限 0 次（取消自动赠送）
+    "cooldown_hours": 4,           # 已停用
+    "normal_user_bonus": 0,        # 普通用户不再自动赠送
+    "vip_user_bonus": 0,           # 陪跑会员不再自动赠送
 }
 
 
@@ -272,12 +272,12 @@ AUTO_GIFT_CONFIG = {
 # ============================================
 
 GUEST_MODE_CONFIG = {
-    "initial_bonus": 198,           # 首次赠送梳子发丝数量
-    "auto_renew_bonus": 198,        # 4 小时续赠数量
-    "check_after_hours": 4,         # 4 小时后检查
-    "max_bonus_per_year": 9,        # 年度上限 9 次
-    "registration_bonus": 1000,     # 注册赠送梳子发丝
-    "bonus_valid_hours": 4,         # 赠送有效期（4 小时后失效）
+    "initial_bonus": 176,           # 游客首次赠送梳子发丝（约 2 次 AI 生成）
+    "auto_renew_bonus": 0,          # 取消续赠
+    "check_after_hours": 4,         # 已停用
+    "max_bonus_per_year": 1,        # 年度上限 1 次（仅首次赠送，取消续赠）
+    "registration_bonus": 264,      # 注册赠送梳子发丝（约 3 次 AI 生成）
+    "bonus_valid_hours": 168,       # 游客赠送有效期 7 天
 }
 
 

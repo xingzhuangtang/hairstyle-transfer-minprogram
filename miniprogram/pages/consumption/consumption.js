@@ -11,7 +11,8 @@ const SERVICE_TYPE_CONFIG = {
   sketch: { icon: '🖊️' },
   combined: { icon: '⚡' },
   fm_step: { icon: '🔄' },
-  sk_step: { icon: '📝' }
+  sk_step: { icon: '📝' },
+  ai_hairstyle: { icon: '🤖' }
 }
 
 // 财务记录类型配置
@@ -118,7 +119,8 @@ Page({
       sketch: t('consumption.serviceSketch'),
       combined: t('consumption.serviceCombined'),
       fm_step: t('consumption.serviceFmStep'),
-      sk_step: t('consumption.serviceSkStep')
+      sk_step: t('consumption.serviceSkStep'),
+      ai_hairstyle: t('consumption.serviceAiHairstyle')
     }
     // 更新财务类型名称
     this._financialTypeNames = {

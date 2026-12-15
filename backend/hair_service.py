@@ -114,7 +114,7 @@ class HairService:
                             'available': user.get_total_hairs()
                         }
                     else:
-                        # 未达上限，记录提醒时间，返回 4 小时后检查信息
+                        # 返回余额不足信息（已取消自动赠送，引导充值/会员）
                         return {
                             'success': False,
                             'error': registered_result.get('message', '余额不足'),

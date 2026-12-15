@@ -71,10 +71,10 @@ Page({
     transferCostNormal: 40,
     sketchCost: 46,
     sketchCostNormal: 88,
-    drawingVideoCost: 10,
-    drawingVideoCostNormal: 20,
-    drawingVideoAllCost: 56,
-    drawingVideoAllCostNormal: 108,
+    drawingVideoCost: 100,
+    drawingVideoCostNormal: 200,
+    drawingVideoAllCost: 146,
+    drawingVideoAllCostNormal: 288,
 
     // 状态
     processing: false,
