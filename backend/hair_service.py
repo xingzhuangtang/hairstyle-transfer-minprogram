@@ -172,8 +172,8 @@ class HairService:
                 except Exception as referral_error:
                     print(f"⚠️ 推广佣金检查失败：{referral_error}")
             
-            # 如果是 vip 会员，保存历史记录
-            if user.member_level == 'vip':
+            # 如果是 vip 会员，保存历史记录（视频类不进图片历史，短剧有独立历史表）
+            if user.member_level == 'vip' and service_type not in ('drawing_video', 'drawing_video_creative'):
                 self._save_history_record(user, task_id, service_type, **kwargs)
             
             print(f"✅ 头发丝消费成功：user_id={user.id}, service_type={service_type}, "

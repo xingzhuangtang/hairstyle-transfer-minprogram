@@ -305,19 +305,72 @@ class HistoryRecord(db.Model):
         from datetime import datetime
         now = datetime.now()
         is_expired = self.expire_at < now if self.expire_at else False
-        
+
+        def rel(u):
+            # HIST_IMG_V3: 存量地址含旧局域网IP，统一返回相对路径，前端拼当前 API_BASE_URL
+            if u and '/static/' in u:
+                return u[u.index('/static/'):]
+            return u
+
         return {
             'id': self.id,
             'user_id': self.user_id,
             'task_id': self.task_id,
             'service_type': self.service_type,
-            'original_hair_url': self.original_hair_url,
-            'customer_image_url': self.customer_image_url,
-            'result_url': self.result_url,
-            'result_image': self.result_url,  # 前端兼容字段
-            'sketch_url': self.sketch_url,
+            'original_hair_url': rel(self.original_hair_url),
+            'customer_image_url': rel(self.customer_image_url),
+            'result_url': rel(self.result_url),
+            'result_image': rel(self.result_url),  # 前端兼容字段
+            'sketch_url': rel(self.sketch_url),
             'model_version': self.model_version,
             'face_blend_ratio': float(self.face_blend_ratio) if self.face_blend_ratio else None,
+            'expire_at': self.expire_at.isoformat(),
+            'created_at': self.created_at.isoformat(),
+            'is_expired': is_expired
+        }
+
+
+class DramaHistoryRecord(db.Model):
+    """短剧视频历史记录表（所有用户可用）"""
+    __tablename__ = 'drama_history_records'
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.BigInteger, db.ForeignKey('users.id'), nullable=False, comment='用户ID')
+    task_id = db.Column(db.String(64), nullable=False, comment='任务ID')
+    video_url = db.Column(db.String(500), nullable=False, comment='视频URL')
+    source_image_url = db.Column(db.String(500), nullable=True, comment='源图片URL')
+    template = db.Column(db.String(50), nullable=False, comment='短剧模板')
+    template_name = db.Column(db.String(50), nullable=True, comment='模板名称')
+    hairs_consumed = db.Column(db.Integer, default=0, comment='消耗发丝数量')
+    expire_at = db.Column(db.DateTime, nullable=False, comment='过期时间（45天后自动删除）')
+    created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
+
+    # 关联
+    user = db.relationship('User', backref=db.backref('drama_history_records', lazy=True))
+
+    # 索引
+    __table_args__ = (
+        Index('idx_drama_user_id', 'user_id'),
+        Index('idx_drama_expire_at', 'expire_at'),
+        Index('idx_drama_task_id', 'task_id'),
+        {'comment': '短剧视频历史记录表'}
+    )
+
+    def to_dict(self):
+        """转换为字典"""
+        from datetime import datetime
+        now = datetime.now()
+        is_expired = self.expire_at < now if self.expire_at else False
+
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'task_id': self.task_id,
+            'video_url': self.video_url,
+            'source_image_url': self.source_image_url,
+            'template': self.template,
+            'template_name': self.template_name,
+            'hairs_consumed': self.hairs_consumed,
             'expire_at': self.expire_at.isoformat(),
             'created_at': self.created_at.isoformat(),
             'is_expired': is_expired

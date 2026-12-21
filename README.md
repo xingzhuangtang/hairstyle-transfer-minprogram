@@ -2,7 +2,7 @@
 
 基于 AI 技术的微信小程序发型迁移应用，支持发型虚拟试戴、素描风格转换等功能。
 
-[![Version](https://img.shields.io/badge/version-V1.24.5-blue)](https://github.com/xingzhuangtang/hairstyle-transfer-minprogram)
+[![Version](https://img.shields.io/badge/version-V1.24.7-blue)](https://github.com/xingzhuangtang/hairstyle-transfer-minprogram)
 [![Security Audit](https://img.shields.io/badge/security-audited-green)](docs/SECURITY_AUDIT.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![WeChat](https://img.shields.io/badge/platform-WeChat-07c160)](https://developers.weixin.qq.com/miniprogram/dev/framework/)
@@ -237,15 +237,41 @@ hairstyle-transfer-minprogram/
 
 ### 安全审查
 
-项目已通过 **STRIDE 威胁模型分析**，覆盖支付回调、账户管理、部署脚本、自愈系统等核心模块，未发现 Critical/High 级别漏洞。
+项目已通过 **STRIDE 威胁模型分析** 和 **全面代码安全扫描**，覆盖支付回调、账户管理、部署脚本、自愈系统、API 端点等核心模块。
 
+**最近扫描结果（2026-12-21）**：
+- Critical: 0 个
+- High: 2 个（已制定修复方案）
+- Medium: 5 个
+- Low: 6 个
+
+**历史审查记录**：
 - 2026-06-10：支付回调、账户管理、部署脚本审查
-- 2026-06-16：自愈系统 Phase 2+3 审查（自动修复/审批流/防御规则/进化分析），发现 2 个 Medium 级别问题（ReDoS、Mass Assignment）已制定修复方案
+- 2026-06-16：自愈系统 Phase 2+3 审查（自动修复/审批流/防御规则/进化分析）
+- 2026-12-21：全面代码安全扫描（SQL 注入、命令注入、XSS、认证授权、敏感信息泄露等 10 个维度）
 
 关键安全设计：
 - 微信支付回调经签名验证后路由，订单处理函数二次验证订单存在性
 - 所有财务操作（充值、赠送、退款）均写入 `financial_records` 表，完整审计追踪
 - 所有免费/赠送发丝统一进入**梳子卡槽**（`comb_hairs`），与充值发丝（剪刀卡槽）分离管理
+- 文件上传使用 `werkzeug.utils.secure_filename` 防止路径遍历
+- 代理端点实施域名白名单防止 SSRF 攻击
+- 所有 subprocess 调用使用列表参数（非 shell=True）防止命令注入
+
+### 待修复安全问题
+
+**High 级别**：
+1. `/api/proxy/video` 端点缺少认证 - 需添加身份验证或严格限流
+2. JWT 令牌有效期 30 天过长 - 建议缩短至 7 天并实现刷新令牌机制
+
+**Medium 级别**：
+1. 小程序 API 地址硬编码内网 IP - 建议改为环境配置
+2. 小程序 API 使用 HTTP 而非 HTTPS - 生产环境需强制 HTTPS
+3. `legal.wxml` 使用 `rich-text` 渲染 HTML - 需确保内容来源可信
+4. 退款审批端点使用 token 认证而非会话认证 - 需加强 token 生成安全性
+5. 启动日志打印部分 AccessKey ID - 建议移除所有密钥日志输出
+
+详见：[安全审查报告](docs/SECURITY_AUDIT.md)
 
 ### 敏感信息保护
 
@@ -394,11 +420,34 @@ MIT License
 - ✅ 服务定价调整完成（前后端同步）
 - ✅ 国际化支持（中文/英文双语）
 - ✅ 消费记录系统（发丝消费 + 银两流水）
+- ✅ 全面代码安全扫描完成（0 Critical / 2 High / 5 Medium）
 - 🚧 持续优化中
 
 ---
 
 ## 📝 更新日志
+
+### V1.24.7 (2026-12-21)
+
+**游客模式福利规则调整**
+- ✅ 取消余额不足自动赠送机制（已配置为 0）
+- ✅ 游客登录不再自动赠送 100 发丝
+- ✅ 新用户注册赠送 1000 发丝保持不变
+
+**热门发型自定义功能**
+- ✅ 支持用户添加/编辑/删除热门发型
+- ✅ 默认显示机器人图标作为占位符
+- ✅ 自定义发型数据持久化存储
+
+**安全扫描与加固**
+- ✅ 完成全面代码安全扫描（10 个维度：SQL 注入、命令注入、XSS、认证授权等）
+- ✅ 扫描结果：0 Critical、2 High、5 Medium、6 Low
+- ✅ 确认关键安全设计：支付回调签名验证、财务操作审计追踪、域名白名单防 SSRF
+- ✅ 更新 README 安全说明，公开待修复问题清单
+
+**前端支付成功通知**
+- ✅ 添加前端支付成功通知接口测试
+- ✅ 修复虚拟支付回调字段名不匹配问题
 
 ### V1.24.5 (2026-10-27)
 
@@ -508,4 +557,4 @@ MIT License
 
 ---
 
-*最后更新：2026-10-26*
+*最后更新：2026-12-21*

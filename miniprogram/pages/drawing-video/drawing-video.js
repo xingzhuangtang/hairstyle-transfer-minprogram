@@ -483,6 +483,7 @@ Page({
 
     wx.downloadFile({
       url: downloadUrl,
+      filePath: wx.env.USER_DATA_PATH + '/drawing_' + Date.now() + '.mp4',
       header: header,
       success: (res) => {
         console.log('[saveVideoToAlbum] Download response:', {
@@ -492,7 +493,7 @@ Page({
         })
 
         if (res.statusCode === 200) {
-          let filePath = res.tempFilePath
+          let filePath = res.filePath || res.tempFilePath
           console.log('[saveVideoToAlbum] Downloaded successfully, path:', filePath)
           this._doSaveVideo(filePath)
         } else {

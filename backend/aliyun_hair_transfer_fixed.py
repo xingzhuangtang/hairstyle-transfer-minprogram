@@ -111,8 +111,7 @@ class AliyunHairTransferFixed:
             self.sketch_converter = None
         
         print(f"✅ 初始化阿里云发型迁移服务(修复版)")
-        print(f"   AccessKey ID: {self.access_key_id[:8]}...")
-        print(f"   地域: {self.region}")
+        print(f"   地域: {self.region}")  # SEC: 不再打印 AccessKey
     
     def _create_facebody_client(self) -> FaceBodyClient:
         """创建人脸人体客户端"""

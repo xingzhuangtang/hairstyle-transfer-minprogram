@@ -40,7 +40,14 @@ class AccountService:
             dict: {success, error}
         """
         try:
-            # 注册时自动赠送 1000 根头发丝到梳子卡槽
+            # 防重复领取检查
+            if user.registered_bonus_used_count and user.registered_bonus_used_count > 0:
+                return {
+                    'success': False,
+                    'error': '注册赠送已领取，不可重复领取'
+                }
+
+            # 注册时自动赠送 264 根头发丝到梳子卡槽
             user.comb_hairs += self.register_bonus_hairs
 
             # 更新注册赠送标记

@@ -56,6 +56,18 @@
     </button>
   </view>
 
+  <!-- 素描短剧主角 -->
+  <view wx:if="{{mode === 'sketch'}}" class="sketch-drama">
+    <button class="sketch-drama-btn" bindtap="generateSketchDrama" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '🎬 短剧主角 · 让素描人物出演6秒短剧'}}</button>
+    <view wx:if="{{dramaGenerating}}" class="sketch-drama-progress">
+      <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
+      <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
+      <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
+    </view>
+    <video wx:if="{{dramaVideoUrl}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+    <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" bindtap="saveDramaVideo">保存短剧到相册</button>
+  </view>
+
   <!-- 提示 -->
   <view class="tips">
     <text class="tip-text">{{tResultTip1}}</text>

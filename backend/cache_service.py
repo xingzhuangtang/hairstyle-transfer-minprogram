@@ -143,6 +143,24 @@ class CacheService:
             print(f"⚠️ CacheService exists 失败: key={key}, error={e}")
             return False
 
+    def keys(self, pattern):
+        """
+        获取匹配模式的所有键
+
+        Args:
+            pattern: 键模式（如 "drama_task:*"）
+
+        Returns:
+            list: 匹配的键列表
+        """
+        if not self.redis_client:
+            return []
+        try:
+            return self.redis_client.keys(pattern)
+        except Exception as e:
+            print(f"⚠️ CacheService keys 失败: pattern={pattern}, error={e}")
+            return []
+
 
 # 全局单例
 _cache_service_instance = None

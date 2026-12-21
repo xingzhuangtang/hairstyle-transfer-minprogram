@@ -584,7 +584,7 @@ Page({
 
         // 跳转到结果页，显示原图和素描
         wx.navigateTo({
-          url: `/pages/result/result?resultUrl=${encodeURIComponent(fullSketchUrl)}&originalUrl=${encodeURIComponent(this.data.resultHttpUrl || this.data.resultUrl)}&cost=${res.cost}&mode=sketch`
+          url: `/pages/result/result?resultUrl=${encodeURIComponent(fullSketchUrl)}&originalUrl=${encodeURIComponent(this.data.resultHttpUrl || this.data.resultUrl)}&cost=${res.cost}&mode=sketch&style=${this.data.sketchStyles[this.data.sketchStyleIndex].value}`
         })
       } else {
         throw new Error(res.error || getApp().t('common.processFail'))
@@ -1029,7 +1029,7 @@ Page({
               : res.result_url
 
             wx.navigateTo({
-              url: `/pages/result/result?resultUrl=${encodeURIComponent(fullSketchUrl)}&originalUrl=${encodeURIComponent(fullResultUrl)}&cost=${res.cost}&mode=sketch`
+              url: `/pages/result/result?resultUrl=${encodeURIComponent(fullSketchUrl)}&originalUrl=${encodeURIComponent(fullResultUrl)}&cost=${res.cost}&mode=sketch&style=${this.data.sketchStyles[this.data.sketchStyleIndex].value}`
             })
           } else {
             // 没有素描：只显示原图

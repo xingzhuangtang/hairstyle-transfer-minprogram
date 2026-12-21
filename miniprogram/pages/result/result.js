@@ -3,6 +3,7 @@ import { getUserInfo, checkBalance } from '../../api/user.js'
 import { refreshUserInfo } from '../../utils/auth.js'
 import { PRICING, API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
+import { startSketchDrama, saveDramaVideoFile } from '../../utils/drama.js'
 
 const app = getApp()
 
@@ -14,6 +15,11 @@ Page({
     rawOriginalUrl: '',
     cost: 0,
     mode: 'normal',
+    sketchStyle: '',
+    dramaGenerating: false,
+    dramaProgress: 0,
+    dramaProgressMessage: '',
+    dramaVideoUrl: '',
     showComparison: false,
     combCost: 0,
     scissorCost: 0,
@@ -85,7 +91,8 @@ Page({
 
   _loadResult(options) {
     // 获取结果 URL、原图 URL、消耗和模式
-    const { resultUrl, originalUrl, cost, mode, extractedUrl } = options
+    const { resultUrl, originalUrl, cost, mode, extractedUrl, style } = options
+    this.setData({ sketchStyle: style || '' })
 
     // 优先使用 resultUrl，如果不存在则使用 extractedUrl（用于发型提取）
     const finalResultUrl = resultUrl || extractedUrl || ''
@@ -330,5 +337,17 @@ Page({
     wx.switchTab({
       url: '/pages/index/index'
     })
+  },
+
+  // 素描图做短剧：传原始 http 地址 + 当前素描风格
+  generateSketchDrama() {
+    const httpUrl = this.data.rawResultUrl.startsWith('/static/')
+      ? API_BASE_URL + this.data.rawResultUrl
+      : this.data.rawResultUrl
+    startSketchDrama(this, httpUrl, this.data.sketchStyle)
+  },
+
+  saveDramaVideo() {
+    saveDramaVideoFile(this.data.dramaVideoUrl)
   }
 })

@@ -64,8 +64,18 @@
 @keyframes spin { to { transform: rotate(360deg); } }
 .loading-text { color: #999; font-size: 26rpx; }
 
+.sketch-drama-area { width: 100%; margin-top: 20rpx; }
+.sketch-drama-btn { background: linear-gradient(135deg, #ff7a18, #ff3d68); color: #fff; border-radius: 36rpx; height: 72rpx; line-height: 72rpx; font-size: 28rpx; border: none; }
+.sketch-drama-progress { display: flex; flex-direction: column; align-items: center; margin-top: 20rpx; }
+.sketch-drama-robot { width: 100rpx; height: 100rpx; }
+.sketch-drama-bar { width: 100%; height: 24rpx; background: #ffe0cc; border-radius: 12rpx; overflow: hidden; margin: 14rpx 0; }
+.sketch-drama-fill { height: 100%; background: linear-gradient(90deg, #ff7a18, #ff3d68); transition: width 0.5s ease; }
+.sketch-drama-text { font-size: 26rpx; color: #666; }
+.sketch-drama-video { margin-top: 20rpx; width: 100%; height: 700rpx; border-radius: 16rpx; }
+.sketch-drama-save { margin-top: 16rpx; background: #1AAD19; color: #fff; border-radius: 36rpx; height: 72rpx; line-height: 72rpx; font-size: 28rpx; border: none; }
+
 .history-item {
-  display: flex; align-items: center;
+  display: flex; align-items: center; flex-wrap: wrap;
   background: #fff; border-radius: 16rpx;
   padding: 20rpx; margin-bottom: 20rpx;
   box-shadow: 0 2rpx 10rpx rgba(0, 0, 0, 0.05);

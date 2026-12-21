@@ -80,6 +80,15 @@
         <image class="arrow" src="/images/icons/arrow-right.png"></image>
       </view>
 
+      <!-- 短剧历史 -->
+      <view class="menu-item" bindtap="goToDramaHistory">
+        <view class="menu-left">
+          <text class="menu-icon-text">🎬</text>
+          <text class="menu-text">短剧历史</text>
+        </view>
+        <image class="arrow" src="/images/icons/arrow-right.png"></image>
+      </view>
+
       <!-- 消费记录 -->
       <view class="menu-item" bindtap="goToConsumption">
         <view class="menu-left">

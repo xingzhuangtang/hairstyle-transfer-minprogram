@@ -120,7 +120,8 @@ Page({
       combined: t('consumption.serviceCombined'),
       fm_step: t('consumption.serviceFmStep'),
       sk_step: t('consumption.serviceSkStep'),
-      ai_hairstyle: t('consumption.serviceAiHairstyle')
+      ai_hairstyle: t('consumption.serviceAiHairstyle'),
+      drawing_video_creative: 'AI短剧主角'
     }
     // 更新财务类型名称
     this._financialTypeNames = {

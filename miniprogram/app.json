@@ -21,7 +21,8 @@
     "pages/customer-admin/customer-admin",
     "pages/monitor/monitor",
     "pages/drawing-video/drawing-video",
-    "pages/ai-hairstyle/ai-hairstyle"
+    "pages/ai-hairstyle/ai-hairstyle",
+    "pages/drama-history/drama-history"
   ],
   "window": {
     "backgroundTextStyle": "light",

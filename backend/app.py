@@ -1111,7 +1111,8 @@ def get_hairstyle_suggestions():
             "overrides_default": s.overrides_default
         }
         if s.overrides_default:
-            overrides[s.overrides_default] = item
+            # reference_image 为 __hidden__ 表示客户删除了该自带发型（仅对自己隐藏）
+            overrides[s.overrides_default] = None if s.reference_image == "__hidden__" else item
         else:
             pure_customs.append(item)
 
@@ -1119,7 +1120,9 @@ def get_hairstyle_suggestions():
     result = []
     for s in default_suggestions:
         if s["name"] in overrides:
-            result.append(overrides[s["name"]])
+            if overrides[s["name"]] is not None:
+                result.append(overrides[s["name"]])
+            # None = 已被客户删除，不展示
         else:
             s["is_custom"] = False
             s["overrides_default"] = None
@@ -1149,7 +1152,8 @@ def add_hairstyle_suggestion():
         return jsonify({"error": "发型名称不能超过20个字"}), 400
 
     max_count = 20
-    current_count = UserHairstyleSuggestion.query.filter_by(user_id=user.id).count()
+    # 已删除自带发型的隐藏标记不占自定义名额
+    current_count = sum(1 for s in UserHairstyleSuggestion.query.filter_by(user_id=user.id).all() if s.reference_image != "__hidden__")
     if current_count >= max_count:
         return jsonify({"error": f"最多只能添加{max_count}个自定义发型"}), 400
 
@@ -1193,6 +1197,34 @@ def add_hairstyle_suggestion():
             "is_custom": True
         }
     })
+
+
+@app.route("/api/ai-hairstyle/suggestions/hide-default", methods=["POST"])
+@login_required
+def hide_default_hairstyle_suggestion():
+    """客户删除项目自带发型：仅对自己隐藏，不影响其他客户"""
+    from models import UserHairstyleSuggestion
+
+    user = g.current_user
+    json_data = request.get_json(silent=True) or {}
+    name = (json_data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "缺少发型名称"}), 400
+
+    existing = UserHairstyleSuggestion.query.filter_by(user_id=user.id, overrides_default=name).first()
+    if existing:
+        existing.name = ""
+        existing.reference_image = "__hidden__"
+    else:
+        db.session.add(UserHairstyleSuggestion(
+            user_id=user.id,
+            name="",
+            reference_image="__hidden__",
+            sort_order=0,
+            overrides_default=name
+        ))
+    db.session.commit()
+    return jsonify({"success": True})
 
 
 @app.route("/api/ai-hairstyle/suggestions/<int:suggestion_id>", methods=["PUT"])
@@ -1423,6 +1455,192 @@ def generate_ai_hairstyle():
             }), 400
 
         return jsonify({"error": f"处理失败: {str(e)}"}), 500
+
+
+@app.route("/api/ai-hairstyle/drama", methods=["POST"])
+@login_required
+def generate_drama_video():
+    """短剧主角：以新发型结果图为主角生成 5 秒短剧（RunningHub 图生视频）- 异步模式"""
+    from drama_generator import DRAMA_TEMPLATES, SKETCH_DRAMA_TEMPLATES, DramaNotConfigured, generate_drama, is_configured
+    import threading
+
+    logger.info("🎬 收到短剧生成请求")
+    json_data = request.get_json(silent=True) or {}
+    logger.info(f"   请求数据：{json_data}")
+    image_url = (json_data.get("image_url") or "").strip()
+    template = (json_data.get("template") or "ceo").strip()
+    style = (json_data.get("style") or "").strip() or None
+    if style not in SKETCH_DRAMA_TEMPLATES:
+        style = None  # 非法 style 忽略，走原场景模板
+    if not image_url:
+        return jsonify({"error": "请先生成新发型"}), 400
+    if template not in DRAMA_TEMPLATES:
+        return jsonify({"error": "请选择短剧场景"}), 400
+
+    if not is_configured():
+        return jsonify({"error": "短剧主角即将上线，敬请期待", "coming_soon": True}), 503
+
+    user = g.current_user
+    hair_service = HairService()
+    required_hairs = hair_service.calculate_cost(user, "drawing_video_creative")
+    if not user.has_enough_hairs(required_hairs):
+        return jsonify({
+            "error": "余额不足",
+            "message": f"需要 {required_hairs} 发丝，当前余额 {user.get_total_hairs()} 发丝",
+            "required": required_hairs,
+            "available": user.get_total_hairs(),
+        }), 400
+
+    import requests as req
+    filename = image_url.split("/")[-1].split("?")[0]
+    local_path = os.path.join(app.config["RESULT_FOLDER"], filename)
+    if not os.path.exists(local_path):
+        resp = req.get(image_url, timeout=30)
+        if resp.status_code != 200:
+            return jsonify({"error": "结果图读取失败，请重新生成发型后再试"}), 400
+        os.makedirs(app.config["RESULT_FOLDER"], exist_ok=True)
+        with open(local_path, "wb") as f:
+            f.write(resp.content)
+
+    task_id = str(uuid.uuid4())
+
+    from cache_service import get_cache_service
+    cache = get_cache_service()
+    cache.set(f"drama_task:{task_id}", {
+        "status": "pending",
+        "progress": 0,
+        "message": "任务已提交，等待处理",
+        "template": template,
+        "user_id": user.id,
+        "image_url": image_url,
+        "local_path": local_path,
+        "created_at": time.time()
+    }, expire_seconds=3600)
+
+    def run_drama_generation():
+        with app.app_context():
+            try:
+                cache.set(f"drama_task:{task_id}", {
+                    "status": "processing",
+                    "progress": 10,
+                    "message": "正在上传素材到 RunningHub...",
+                    "template": template,
+                    "user_id": user.id,
+                    "image_url": image_url,
+                    "local_path": local_path,
+                    "created_at": time.time()
+                }, expire_seconds=3600)
+
+                video_url_remote = generate_drama(local_path, template, style=style)
+
+                cache.set(f"drama_task:{task_id}", {
+                    "status": "processing",
+                    "progress": 80,
+                    "message": "正在下载视频...",
+                    "template": template,
+                    "user_id": user.id,
+                    "image_url": image_url,
+                    "created_at": time.time()
+                }, expire_seconds=3600)
+
+                video_filename = f"drama_{task_id[:8]}.mp4"
+                video_local_path = os.path.join(app.config["RESULT_FOLDER"], video_filename)
+                resp = req.get(video_url_remote, timeout=120)
+                if resp.status_code != 200:
+                    raise Exception("短剧视频下载失败")
+                with open(video_local_path, "wb") as f:
+                    f.write(resp.content)
+                
+                # 使用原始 RunningHub URL（本地文件可能未部署到生产服务器）
+                video_url = video_url_remote
+
+                # 先扣费
+                consume_result = hair_service.consume_hairs(
+                    user=user,
+                    service_type="drawing_video_creative",
+                    task_id=task_id,
+                    result_url=video_url,
+                    original_hair_url=None,
+                    customer_image_url=image_url,
+                )
+
+                # 保存短剧历史记录
+                try:
+                    from datetime import datetime, timedelta
+                    from models import DramaHistoryRecord
+                    from drama_generator import DRAMA_TEMPLATES
+                    
+                    expire_at = datetime.now() + timedelta(days=45)
+                    template_name = (SKETCH_DRAMA_TEMPLATES.get(style, {}).get('name') if style else None) or DRAMA_TEMPLATES.get(template, {}).get('name', template)
+                    hairs_consumed = consume_result.get("hairs_consumed", 0) if consume_result and consume_result.get("success") else 0
+                    
+                    drama_record = DramaHistoryRecord(
+                        user_id=user.id,
+                        task_id=task_id,
+                        video_url=video_url,
+                        source_image_url=image_url,
+                        template=template,
+                        template_name=template_name,
+                        hairs_consumed=hairs_consumed,
+                        expire_at=expire_at
+                    )
+                    db.session.add(drama_record)
+                    db.session.commit()
+                    logger.info(f"✅ 短剧历史记录已保存: task_id={task_id}")
+                except Exception as e:
+                    logger.warning(f"保存短剧历史记录失败: {e}")
+                    db.session.rollback()
+
+                cache.set(f"drama_task:{task_id}", {
+                    "status": "completed",
+                    "progress": 100,
+                    "message": "视频生成完成",
+                    "video_url": video_url,
+                    "template": template,
+                    "user_id": user.id,
+                    "image_url": image_url,
+                    "created_at": time.time(),
+                    "hairs_consumed": consume_result["hairs_consumed"] if consume_result and consume_result["success"] else 0,
+                    "remaining_total": consume_result["remaining_total"] if consume_result and consume_result["success"] else user.get_total_hairs()
+                }, expire_seconds=3600)
+
+            except Exception as e:
+                logger.error(f"❌ 短剧生成失败: {e}", exc_info=True)
+                cache.set(f"drama_task:{task_id}", {
+                    "status": "failed",
+                    "progress": 0,
+                    "message": f"生成失败: {str(e)}",
+                    "template": template,
+                    "user_id": user.id,
+                    "image_url": image_url,
+                    "created_at": time.time()
+                }, expire_seconds=3600)
+
+    thread = threading.Thread(target=run_drama_generation, daemon=True)
+    thread.start()
+
+    return jsonify({
+        "success": True,
+        "task_id": task_id,
+        "message": "任务已提交，请轮询查询状态"
+    })
+
+
+@app.route("/api/ai-hairstyle/drama/status/<task_id>", methods=["GET"])
+@login_required
+def get_drama_status(task_id):
+    """查询短剧生成任务状态"""
+    from cache_service import get_cache_service
+    cache = get_cache_service()
+    task_data = cache.get(f"drama_task:{task_id}")
+
+    if not task_data:
+        return jsonify({"error": "任务不存在或已过期"}), 404
+
+    if task_data.get("user_id") != g.current_user.id:
+        return jsonify({"error": "无权访问此任务"}), 403
+
+    return jsonify(task_data)
 
 
 @app.route("/api/add-sketch", methods=["POST"])
@@ -1728,7 +1946,6 @@ if __name__ == "__main__":
         sys.exit(1)
 
     print("\n✅ 环境变量配置正确")
-    print(f"   AccessKey ID: {os.getenv('ALIBABA_CLOUD_ACCESS_KEY_ID')[:8]}...")
 
     print("\n⚠️  重要提示:")
     print("   1. 请确保已开通阿里云视觉智能服务")
@@ -1741,6 +1958,97 @@ if __name__ == "__main__":
 
     # 初始化自愈系统
     init_self_healing_system()
+
+    # 恢复未完成的短剧任务
+    def recover_pending_drama_tasks():
+        """服务启动时恢复未完成的短剧生成任务"""
+        import threading
+        
+        try:
+            from cache_service import get_cache_service
+            cache = get_cache_service()
+            if not cache.redis_client:
+                logger.info("缓存不可用，跳过任务恢复")
+                return
+
+            # 查找所有进行中的短剧任务
+            task_keys = cache.keys("drama_task:*")
+            pending_count = 0
+
+            for key in task_keys:
+                task_data = cache.get(key)
+                if not task_data:
+                    continue
+
+                status = task_data.get("status")
+                if status in ("pending", "processing"):
+                    task_id = key.split(":")[-1]
+                    local_path = task_data.get("local_path")
+                    template = task_data.get("template")
+                    user_id = task_data.get("user_id")
+
+                    if not local_path or not os.path.exists(local_path):
+                        logger.warning(f"任务 {task_id} 本地文件不存在，跳过恢复")
+                        continue
+
+                    pending_count += 1
+
+                    def run_recovery(tid=task_id, lp=local_path, tpl=template, uid=user_id):
+                        try:
+                            from drama_generator import generate_drama
+                            import requests as req
+                            
+                            logger.info(f"🔄 恢复短剧任务 {tid}")
+                            cache.set(f"drama_task:{tid}", {
+                                "status": "processing",
+                                "progress": 10,
+                                "message": "服务恢复，正在重新生成...",
+                                "template": tpl,
+                                "user_id": uid,
+                                "local_path": lp,
+                                "recovered": True
+                            }, expire_seconds=3600)
+
+                            video_url_remote = generate_drama(lp, tpl)
+
+                            # 下载视频
+                            video_filename = f"drama_{tid[:8]}_recovered.mp4"
+                            video_local_path = os.path.join(app.config["RESULT_FOLDER"], video_filename)
+                            resp = req.get(video_url_remote, timeout=120)
+                            if resp.status_code == 200:
+                                with open(video_local_path, "wb") as f:
+                                    f.write(resp.content)
+                                video_url = get_full_url(f"/static/results/{video_filename}")
+
+                                cache.set(f"drama_task:{tid}", {
+                                    "status": "completed",
+                                    "progress": 100,
+                                    "message": "视频生成完成（服务恢复后完成）",
+                                    "video_url": video_url,
+                                    "template": tpl,
+                                    "user_id": uid,
+                                    "recovered": True
+                                }, expire_seconds=3600)
+                                logger.info(f"✅ 任务 {tid} 恢复完成")
+                        except Exception as e:
+                            logger.error(f"❌ 任务 {tid} 恢复失败: {e}")
+                            cache.set(f"drama_task:{tid}", {
+                                "status": "failed",
+                                "message": f"恢复失败: {str(e)}",
+                                "template": tpl,
+                                "user_id": uid
+                            }, expire_seconds=3600)
+
+                    thread = threading.Thread(target=run_recovery, daemon=True)
+                    thread.start()
+
+            if pending_count > 0:
+                logger.info(f"🔄 已恢复 {pending_count} 个未完成的短剧任务")
+                print(f"🔄 已恢复 {pending_count} 个未完成的短剧任务")
+        except Exception as e:
+            logger.warning(f"任务恢复失败（不影响启动）: {e}")
+
+    recover_pending_drama_tasks()
 
     print("\n🌐 启动Flask应用...")
     print("   访问地址: http://localhost:5003")

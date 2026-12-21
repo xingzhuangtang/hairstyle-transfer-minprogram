@@ -13,20 +13,7 @@
     </view>
   </view>
 
-  <!-- 步骤2：描述发型 -->
-  <view class="section">
-    <view class="section-title">{{tInputLabel}}</view>
-    <textarea
-      class="description-input"
-      placeholder="{{tInputPlaceholder}}"
-      maxlength="100"
-      auto-height
-      value="{{description}}"
-      bindinput="onDescriptionInput"
-    ></textarea>
-  </view>
-
-  <!-- 热门发型推荐 -->
+  <!-- 步骤2：热门发型推荐（先选发型） -->
   <view class="section">
     <view class="section-title">{{tSuggestions}}</view>
     <scroll-view class="suggestions-scroll" scroll-x>
@@ -78,6 +65,19 @@
     </view>
   </view>
 
+  <!-- 步骤3：描述发型（选完发型再补充想要的感觉） -->
+  <view class="section">
+    <view class="section-title">{{tInputLabel}}</view>
+    <textarea
+      class="description-input"
+      placeholder="{{tInputPlaceholder}}"
+      maxlength="100"
+      auto-height
+      value="{{description}}"
+      bindinput="onDescriptionInput"
+    ></textarea>
+  </view>
+
   <!-- 自定义参考图上传 -->
   <view class="section">
     <view class="section-title">{{tReferencePhoto}}</view>
@@ -118,13 +118,40 @@
       <button class="action-btn save-btn" bindtap="saveResult">{{tSaveResult}}</button>
       <button class="action-btn regen-btn" bindtap="regenerate">{{tRegenerate}}</button>
     </view>
+    <!-- 短剧主角入口 -->
+    <button class="drama-entry-btn" bindtap="toggleDramaPanel">🎬 短剧主角 · 让新发型出演6秒短剧（{{isVip ? 600 : 800}}发丝）</button>
+    <view class="drama-panel" wx:if="{{showDramaPanel}}">
+      <view class="drama-panel-title">选择短剧场景</view>
+      <view class="drama-templates">
+        <view wx:for="{{dramaTemplates}}" wx:key="key" class="drama-template {{dramaTemplate === item.key ? 'active' : ''}}" bindtap="selectDramaTemplate" data-key="{{item.key}}">{{item.name}}</view>
+      </view>
+      <button class="drama-generate-btn" bindtap="generateDramaVideo" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '生成我的短剧'}}</button>
+      <view class="drama-tip">以你的新发型为主角生成6秒竖屏短剧，生成成功才扣费</view>
+      
+      <!-- 橙色机器人进度条 -->
+      <view class="drama-progress-container" wx:if="{{dramaGenerating}}">
+        <image class="drama-robot-icon" src="/images/icons/robot.png" mode="aspectFit"></image>
+        <view class="drama-progress-bar">
+          <view class="drama-progress-fill" style="width: {{dramaProgress}}%"></view>
+        </view>
+        <view class="drama-progress-text">{{dramaProgressMessage}}</view>
+        <view class="drama-progress-percent">{{dramaProgress}}%</view>
+      </view>
+      
+      <video wx:if="{{dramaVideoUrl}}" class="drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+      <button wx:if="{{dramaVideoUrl}}" class="drama-save-btn" bindtap="saveDramaVideo">保存短剧到相册</button>
+    </view>
   </view>
 
   <!-- 加载遮罩 -->
   <view class="loading-mask" wx:if="{{generating}}">
     <view class="loading-content">
-      <view class="loading-spinner"></view>
+      <image class="loading-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
       <text class="loading-text">{{tGenerating}}</text>
+      <view class="loading-progress-bar">
+        <view class="loading-progress-fill" style="width: {{genProgress}}%"></view>
+      </view>
+      <text class="loading-percent">{{genProgress}}%</text>
       <text class="loading-sub">{{tGeneratingTip}}</text>
     </view>
   </view>

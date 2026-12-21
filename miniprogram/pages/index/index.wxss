@@ -60,7 +60,7 @@
 .ai-entry-card {
   display: flex;
   align-items: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   border-radius: 16rpx;
   padding: 28rpx 30rpx;
   margin-bottom: 24rpx;

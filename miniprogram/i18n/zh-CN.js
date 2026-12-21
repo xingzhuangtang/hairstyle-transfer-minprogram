@@ -1069,4 +1069,14 @@ module.exports = {
     "maxCustomReached": "最多只能添加20个自定义发型",
     "nameTooLong": "发型名称不能超过20个字"
   },
+  "dramaHistory": {
+    "title": "短剧历史",
+    "emptyText": "暂无短剧记录",
+    "emptyDesc": "生成短剧视频后，记录将在这里显示",
+    "play": "播放",
+    "save": "保存到相册",
+    "template": "模板",
+    "created": "创建时间",
+    "cost": "消耗"
+  },
 };

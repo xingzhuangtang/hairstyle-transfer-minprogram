@@ -73,6 +73,20 @@ export function generateAIHairstyle(data) {
 }
 
 /**
+ * 短剧主角：以新发型结果图生成5秒短剧
+ */
+export function generateDrama(data) {
+    return post('/api/ai-hairstyle/drama', data, { timeout: 30000 })
+}
+
+/**
+ * 查询短剧生成任务状态
+ */
+export function getDramaStatus(taskId) {
+    return get(`/api/ai-hairstyle/drama/status/${taskId}`)
+}
+
+/**
  * 获取推荐发型列表
  */
 export function getHairstyleSuggestions() {
@@ -100,6 +114,27 @@ export function deleteHairstyleSuggestion(id) {
     return del(`/api/ai-hairstyle/suggestions/${id}`)
 }
 
+/**
+ * 删除项目自带发型（仅对自己隐藏）
+ */
+export function hideDefaultHairstyle(name) {
+    return post('/api/ai-hairstyle/suggestions/hide-default', { name })
+}
+
+/**
+ * 获取短剧视频历史记录
+ */
+export function getDramaHistory(page = 1, pageSize = 20) {
+    return get('/api/drama-history/list', { page, page_size: pageSize })
+}
+
+/**
+ * 删除短剧视频历史记录
+ */
+export function deleteDramaHistory(id) {
+    return del(`/api/drama-history/delete?record_id=${id}`)
+}
+
 export default {
     extractHair,
     transferHair,
@@ -113,5 +148,8 @@ export default {
     getHairstyleSuggestions,
     addHairstyleSuggestion,
     updateHairstyleSuggestion,
-    deleteHairstyleSuggestion
+    deleteHairstyleSuggestion,
+    hideDefaultHairstyle,
+    getDramaHistory,
+    deleteDramaHistory
 }

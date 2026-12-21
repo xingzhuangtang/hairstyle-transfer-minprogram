@@ -35,7 +35,8 @@
               catchtap="showDownloadMenu" 
               data-id="{{item.id}}" 
               data-type="result">
-          <image src="{{item.result_image}}" mode="aspectFill" lazy-load binderror="onImageError" data-index="{{index}}" data-type="result" />
+          <image wx:if="{{item.result_image}}" src="{{item.result_image}}" mode="aspectFill" binderror="onImageError" bindload="onImageLoad" data-index="{{index}}" data-type="result" />
+          <view wx:else class="placeholder-text">加载中</view>
           <view class="preview-label">{{tHistoryResultLabel}}</view>
         </view>
         
@@ -44,7 +45,8 @@
               catchtap="showDownloadMenu" 
               data-id="{{item.id}}" 
               data-type="sketch">
-          <image src="{{item.sketch_image}}" mode="aspectFill" lazy-load binderror="onSketchError" data-index="{{index}}" data-type="sketch" />
+          <image wx:if="{{item.sketch_image}}" src="{{item.sketch_image}}" mode="aspectFill" binderror="onSketchError" bindload="onImageLoad" data-index="{{index}}" data-type="sketch" />
+          <view wx:else class="placeholder-text">加载中</view>
           <view class="preview-label">{{tHistorySketchLabel}}</view>
         </view>
         <view wx:else class="preview-item preview-placeholder">
@@ -63,6 +65,16 @@
         </view>
       </view>
       <view class="item-arrow" bindtap="viewDetail" data-id="{{item.id}}">></view>
+      <view wx:if="{{item.has_sketch}}" class="sketch-drama-area">
+        <button class="sketch-drama-btn" catchtap="makeSketchDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id ? '短剧生成中，请稍候...' : '🎬 用这张素描做短剧'}}</button>
+        <view wx:if="{{dramaGenerating && dramaRecordId === item.id}}" class="sketch-drama-progress">
+          <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
+          <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
+          <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
+        </view>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
+      </view>
     </view>
   </view>
 

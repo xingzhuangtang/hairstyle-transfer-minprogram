@@ -5,9 +5,10 @@ API路由模块
 商业化相关API接口
 """
 
-from flask import Blueprint, request, jsonify, g
+from flask import Blueprint, request, jsonify, g, current_app
 from datetime import datetime
 import json
+import os
 import re
 import time
 import certifi
@@ -1391,7 +1392,10 @@ def get_history_records():
         page = request.args.get('page', 1, type=int)
         page_size = request.args.get('page_size', 20, type=int)
 
-        query = HistoryRecord.query.filter_by(user_id=user.id).order_by(
+        # HIST_IMG_V5: 视频类存量记录（短剧误入图片历史）不返回
+        query = HistoryRecord.query.filter_by(user_id=user.id).filter(
+            HistoryRecord.service_type.notin_(['drawing_video', 'drawing_video_creative'])
+        ).order_by(
             HistoryRecord.created_at.desc()
         )
 
@@ -1505,6 +1509,106 @@ def delete_history_record():
         db.session.rollback()
         import logging
         logging.error(f'History delete error: {e}')
+        return jsonify({'error': '服务器内部错误'}), 500
+
+
+# ============================================
+# 短剧视频历史记录接口（所有用户可用）
+# ============================================
+
+@api_bp.route('/drama-history/list', methods=['GET'])
+@login_required
+def get_drama_history_records():
+    """获取短剧视频历史记录列表"""
+    try:
+        user = g.current_user
+        page = request.args.get('page', 1, type=int)
+        page_size = request.args.get('page_size', 20, type=int)
+        
+        # 限制每页数量
+        page_size = min(page_size, 50)
+        
+        from models import DramaHistoryRecord
+        from datetime import datetime
+        
+        # 查询未过期的记录
+        now = datetime.now()
+        query = DramaHistoryRecord.query.filter_by(user_id=user.id)
+        
+        # 按创建时间倒序
+        query = query.order_by(DramaHistoryRecord.created_at.desc())
+        
+        # 分页
+        pagination = query.paginate(page=page, per_page=page_size, error_out=False)
+        
+        records = []
+        for record in pagination.items:
+            record_dict = record.to_dict()
+            # 如果已过期，标记为过期但仍返回
+            records.append(record_dict)
+        
+        return jsonify({
+            'success': True,
+            'records': records,
+            'page': page,
+            'page_size': page_size,
+            'total': pagination.total,
+            'has_more': pagination.has_next
+        })
+        
+    except Exception as e:
+        import logging
+        logging.error(f'Drama history list error: {e}')
+        return jsonify({'error': '服务器内部错误'}), 500
+
+
+@api_bp.route('/drama-history/delete', methods=['DELETE'])
+@login_required
+def delete_drama_history_record():
+    """删除短剧视频历史记录"""
+    try:
+        record_id = request.args.get('record_id')
+        
+        if not record_id:
+            return jsonify({'error': '缺少record_id参数'}), 400
+        
+        user = g.current_user
+        from models import DramaHistoryRecord
+        
+        record = DramaHistoryRecord.query.filter_by(
+            id=record_id,
+            user_id=user.id
+        ).first()
+        
+        if not record:
+            return jsonify({'error': '记录不存在'}), 404
+        
+        # 删除视频文件
+        if record.video_url:
+            try:
+                # 解析本地路径
+                if '/static/results/' in record.video_url:
+                    filename = record.video_url.split('/static/results/')[-1]
+                    local_path = os.path.join(current_app.config.get('RESULT_FOLDER', 'static/results'), filename)
+                    if os.path.exists(local_path):
+                        os.remove(local_path)
+            except Exception as e:
+                import logging
+                logging.warning(f'删除视频文件失败: {e}')
+        
+        # 删除数据库记录
+        db.session.delete(record)
+        db.session.commit()
+        
+        return jsonify({
+            'success': True,
+            'message': '删除成功'
+        })
+        
+    except Exception as e:
+        db.session.rollback()
+        import logging
+        logging.error(f'Drama history delete error: {e}')
         return jsonify({'error': '服务器内部错误'}), 500
 
 
@@ -2779,6 +2883,7 @@ def proxy_resource():
         allowed_domains = [
             'oss-cn-shanghai.aliyuncs.com',
             'hair-transfer-bucket.oss-cn-shanghai.aliyuncs.com',
+            'rh-images-tos.xiaoyaoyou.com',  # RunningHub 视频存储
         ]
 
         from urllib.parse import urlparse
@@ -2809,6 +2914,82 @@ def proxy_resource():
 
     except Exception as e:
         print(f'[Proxy] Error: {str(e)}')
+        return jsonify({'error': str(e)}), 500
+
+
+@api_bp.route('/proxy/video', methods=['GET'])
+@login_required
+def proxy_video():
+    """
+    视频代理接口（需登录，SEC_PROXY_V1）
+    专门用于视频播放，解决微信小程序域名白名单问题
+
+    用法: GET /api/proxy/video?url=<encoded_url>
+    示例: GET /api/proxy/video?url=https%3A%2F%2Frh-images-tos.xiaoyaoyou.com%2Fvideo.mp4
+    """
+    try:
+        # SEC_PROXY_V1 限流：单用户+IP 每分钟30次
+        allowed, _, retry_after = check_rate_limit(
+            f"proxy_video:{g.current_user.id}:{get_client_ip()}", max_requests=30, window_seconds=60)
+        if not allowed:
+            return jsonify({'error': '请求过于频繁，请稍后再试', 'retry_after': retry_after}), 429
+        from urllib.parse import unquote
+        target_url = request.args.get('url', '')
+
+        if not target_url:
+            return jsonify({'error': '缺少 url 参数'}), 400
+
+        target_url = unquote(target_url)
+        print(f'[Video Proxy] SEC_PROXY_V1 user={g.current_user.id} Requesting URL: {target_url[:100]}...')
+
+        # 安全检查：只允许代理白名单中的域名
+        allowed_domains = [
+            'rh-images-tos.xiaoyaoyou.com',  # RunningHub 视频存储
+        ]
+
+        from urllib.parse import urlparse
+        parsed = urlparse(target_url)
+        if parsed.hostname not in allowed_domains:
+            print(f'[Video Proxy] Domain not in whitelist: {parsed.hostname}')
+            return jsonify({'error': '域名不在白名单中'}), 403
+
+        import requests as req
+        # Forward range headers for video seeking support
+        forward_headers = {}
+        if request.headers.get('Range'):
+            forward_headers['Range'] = request.headers.get('Range')
+        
+        resp = req.get(target_url, timeout=120, stream=True, headers=forward_headers)
+        if resp.status_code not in [200, 206]:
+            print(f'[Video Proxy] Request failed with status: {resp.status_code}')
+            return jsonify({'error': '资源获取失败'}), 500
+
+        content_type = resp.headers.get('Content-Type', 'video/mp4')
+        content_length = resp.headers.get('Content-Length')
+        
+        # Build response headers
+        response_headers = {
+            'Content-Type': 'video/mp4',
+            'Content-Disposition': 'attachment; filename="drama.mp4"',
+            'Accept-Ranges': 'bytes'
+        }
+        if content_length:
+            response_headers['Content-Length'] = content_length
+        if resp.status_code == 206:
+            response_headers['Content-Range'] = resp.headers.get('Content-Range', '')
+        
+        print(f'[Video Proxy] Streaming video, Status: {resp.status_code}, Content-Type: {content_type}, Size: {content_length}')
+        
+        # Use streaming response for large files
+        from flask import Response
+        def generate():
+            for chunk in resp.iter_content(chunk_size=8192):
+                yield chunk
+        
+        return Response(generate(), status=resp.status_code, headers=response_headers)
+
+    except Exception as e:
+        print(f'[Video Proxy] Error: {str(e)}')
         return jsonify({'error': str(e)}), 500
 
 

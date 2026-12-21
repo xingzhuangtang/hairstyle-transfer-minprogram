@@ -8,6 +8,38 @@ import { getToken, clearAuthInfo } from './storage.js'
 import { getDeviceId } from './device.js'
 
 /**
+ * SEC_JWT_V1 静默重登：wx.login 换新 token（7天有效期，过期自动续）
+ */
+let _reloginPromise = null
+function silentRelogin() {
+  if (_reloginPromise) return _reloginPromise
+  _reloginPromise = new Promise((resolve) => {
+    wx.login({
+      success: (loginRes) => {
+        if (!loginRes.code) return resolve(false)
+        wx.request({
+          url: API_BASE_URL + '/api/auth/wechat/login',
+          method: 'POST',
+          data: { code: loginRes.code },
+          header: { 'Content-Type': 'application/json', 'X-Device-ID': getDeviceId() },
+          success: (res) => {
+            if (res.statusCode === 200 && res.data && res.data.token) {
+              wx.setStorageSync('token', res.data.token)
+              if (res.data.user) wx.setStorageSync('user_info', res.data.user)
+              console.log('SEC_JWT_V1 静默重登成功')
+              resolve(true)
+            } else resolve(false)
+          },
+          fail: () => resolve(false)
+        })
+      },
+      fail: () => resolve(false)
+    })
+  }).then((ok) => { _reloginPromise = null; return ok })
+  return _reloginPromise
+}
+
+/**
  * 网络请求基础函数
  */
 function request(options) {
@@ -48,6 +80,15 @@ function request(options) {
         // 401 未授权
         else if (res.statusCode === 401) {
           console.error('Token 已过期或无效')
+
+          // SEC_JWT_V1：静默重登后重试一次（登录接口本身/已重试过除外）
+          if (!options._retried && !options.allowGuest && options.url.indexOf('/auth/wechat/login') === -1) {
+            silentRelogin().then((ok) => {
+              if (ok) request({ ...options, _retried: true }).then(resolve, reject)
+              else reject({ error: getApp().t('common.sessionExpired'), code: 401 })
+            })
+            return
+          }
 
           // 清除认证信息
           clearAuthInfo()
@@ -102,8 +143,10 @@ function request(options) {
         // 500 服务器错误
         else if (res.statusCode >= 500) {
           reject({
-            error: getApp().t('common.serverError'),
-            code: res.statusCode
+            error: (res.data && res.data.error) || getApp().t('common.serverError'),
+            detail: res.data && res.data.detail,
+            code: res.statusCode,
+            data: res.data
           })
         }
         // 其他错误

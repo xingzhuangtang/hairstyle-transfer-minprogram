@@ -31,6 +31,28 @@
 - images/icons/download.png - 下载图标
 - images/icons/check.png - 对勾图标
 
+### 可复用资产
+- images/icons/robot.png - 橙色机器人图标（25KB）
+  - 用于：AI生成进度条动画、短剧主角生成进度指示
+  - 风格：扁平化橙色机器人，适合 AI 相关功能
+  - 复用示例：
+    ```html
+    <!-- WXML -->
+    <image class="robot-icon" src="/images/icons/robot.png" mode="aspectFit"></image>
+    ```
+    ```css
+    /* WXSS */
+    .robot-icon {
+      width: 120rpx;
+      height: 120rpx;
+      animation: robotBounce 1s ease-in-out infinite;
+    }
+    @keyframes robotBounce {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-10rpx); }
+    }
+    ```
+
 ## 临时解决方案
 
 由于这是开发阶段，您可以：

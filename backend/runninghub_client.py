@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-RunningHub API 客户端（使用官方 SDK）
+RunningHub API 客户端（直接使用 requests，不依赖 SDK）
 """
 
 import os
 import time
 import requests
-from runninghub_sdk import RunningHubClient, NodeInput
 
 
 class RHClient:
     """RunningHub API 客户端封装"""
 
-    # AI 应用 ID: klein-换发型V2
+    # AI 应用 ID: klein-换发型 V2
     WEBAPP_ID = "2074434161011683330"
     
     # 节点 ID 映射
@@ -27,15 +26,23 @@ class RHClient:
         if not self.api_key:
             raise ValueError("未找到 RUNNINGHUB_API_KEY")
 
-        self.client = RunningHubClient(api_key=self.api_key)
         print(f"✅ 初始化 RunningHub 客户端")
         print(f"   API Key: {self.api_key[:10]}...")
 
     def upload_image(self, image_path):
         """上传图片到 RunningHub"""
         print(f"\n📤 上传图片：{image_path}")
-        result = self.client.upload_image(image_path)
-        url = result.get("downloadUrl")
+        with open(image_path, "rb") as f:
+            resp = requests.post(
+                "https://www.runninghub.cn/openapi/v2/media/upload/binary",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                files={"file": f},
+                timeout=60,
+            )
+        data = resp.json()
+        if data.get("code") != 0:
+            raise Exception(f"图片上传失败：{data}")
+        url = data.get("data", {}).get("download_url")
         print(f"   ✅ 上传成功：{url[:80]}...")
         return url
 
@@ -57,14 +64,23 @@ class RHClient:
         print(f"   发型图：{hairstyle_url[:80]}...")
         
         node_info_list = [
-            NodeInput(node_id=self.NODE_PORTRAIT, field_name="image", field_value=portrait_url),
-            NodeInput(node_id=self.NODE_HAIRSTYLE, field_name="image", field_value=hairstyle_url),
-            NodeInput(node_id=self.NODE_LONG_HAIR, field_name="value", field_value=long_hair),
-            NodeInput(node_id=self.NODE_PROMPT, field_name="Text", field_value=prompt),
+            {"nodeId": self.NODE_PORTRAIT, "fieldName": "image", "fieldValue": portrait_url},
+            {"nodeId": self.NODE_HAIRSTYLE, "fieldName": "image", "fieldValue": hairstyle_url},
+            {"nodeId": self.NODE_LONG_HAIR, "fieldName": "value", "fieldValue": str(long_hair).lower()},
+            {"nodeId": self.NODE_PROMPT, "fieldName": "Text", "fieldValue": prompt},
         ]
         
-        result = self.client.run_ai_app(self.WEBAPP_ID, node_info_list=node_info_list)
-        task_id = result.task_id
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
+        body = {"nodeInfoList": node_info_list, "instanceType": "default", "usePersonalQueue": "false"}
+        
+        resp = requests.post(
+            f"https://www.runninghub.cn/openapi/v2/run/ai-app/{self.WEBAPP_ID}",
+            json=body, headers=headers, timeout=60,
+        )
+        data = resp.json()
+        task_id = data.get("taskId")
+        if not task_id:
+            raise Exception(f"任务提交失败：{data}")
         print(f"   ✅ 任务已提交：{task_id}")
         return task_id
 
@@ -72,19 +88,24 @@ class RHClient:
         """等待任务完成"""
         print(f"\n⏳ 等待任务完成：{task_id}")
         
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}
         start_time = time.time()
         
         while time.time() - start_time < max_wait_time:
-            result = self.client.query_v2(task_id)
-            status = result.status
+            resp = requests.post(
+                "https://www.runninghub.cn/openapi/v2/query",
+                json={"taskId": task_id}, headers=headers, timeout=60,
+            )
+            data = resp.json()
+            status = data.get("status")
             
             print(f"   状态：{status}")
             
-            if status.value == "SUCCESS":
+            if status == "SUCCESS":
                 print(f"   ✅ 任务完成")
-                return result
-            elif status.value in ["FAIL", "ERROR"]:
-                raise Exception(f"任务失败")
+                return data
+            elif status in ["FAIL", "FAILED", "ERROR"]:
+                raise Exception(f"任务失败：{data.get('errorMessage', '未知错误')}")
             
             time.sleep(5)
         
@@ -92,12 +113,11 @@ class RHClient:
 
     def get_result_url(self, query_result):
         """获取结果图片 URL"""
-        if query_result.results:
-            result = query_result.results[0]
+        results = query_result.get("results", [])
+        if results:
+            result = results[0]
             if isinstance(result, dict):
                 return result.get("url")
-            else:
-                return result.url
         return None
 
     def download_result(self, image_url, save_path):

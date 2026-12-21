@@ -341,6 +341,19 @@ Page({
   },
 
   /**
+   * 跳转到短剧历史
+   */
+  goToDramaHistory() {
+    if (!requireLogin()) {
+      return
+    }
+
+    wx.navigateTo({
+      url: '/pages/drama-history/drama-history'
+    })
+  },
+
+  /**
    * 跳转到消费记录
    */
   goToConsumption() {

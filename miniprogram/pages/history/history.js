@@ -3,6 +3,7 @@ import { getMemberInfo } from '../../api/member.js'
 import { getHistoryRecords } from '../../api/hair.js'
 import { API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
+import { startSketchDrama, saveDramaVideoFile, SKETCH_STYLES } from '../../utils/drama.js'
 
 const app = getApp()
 
@@ -12,6 +13,11 @@ Page({
     remainingDays: 0,
     records: [],
     loading: false,
+    dramaGenerating: false,
+    dramaProgress: 0,
+    dramaProgressMessage: '',
+    dramaVideoUrl: '',
+    dramaRecordId: null,
     page: 1,
     pageSize: 20,
     hasMore: true,
@@ -85,7 +91,7 @@ Page({
     this._loadI18n()
     this._setupLocaleListener()
     app.setNavTitle(this, 'history.title')
-    this.loadMemberInfo()
+    // HIST_IMG_V2: 只在 onShow 加载，避免 onLoad+onShow 双重加载重复 append
   },
 
   onShow() {
@@ -189,6 +195,8 @@ Page({
   },
 
   async loadMemberInfo() {
+    if (this._loadingMember) return
+    this._loadingMember = true
     try {
       const res = await getMemberInfo()
       console.log('会员信息API返回:', res)
@@ -200,11 +208,14 @@ Page({
         this.setData({ isVip, remainingDays })
 
         if (isVip) {
-          this.loadHistoryRecords()
+          // HIST_IMG_V2: 再次进入刷新第一页（已下载本地路径会被保留）
+          this.loadHistoryRecords(this.data.records.length > 0)
         }
       }
     } catch (e) {
       console.error('加载会员信息失败:', e)
+    } finally {
+      this._loadingMember = false
     }
   },
 
@@ -254,11 +265,28 @@ Page({
             }
           }
           
+          // HIST_IMG_V3: 存量地址可能是旧局域网IP，只要含 /static/ 就用当前 API_BASE_URL 重组
+          const toHttp = (u) => {
+            if (!u) return u
+            const idx = u.indexOf('/static/')
+            return idx !== -1 ? API_BASE_URL + u.slice(idx) : u
+          }
+          // HIST_IMG_V3: 保留的本地路径必须图片后缀且文件存在，mp4等一律丢弃重下
+          const validLocal = (p) => {
+            if (!p || p.startsWith('http')) return ''
+            try {
+              const st = wx.getFileSystemManager().statSync(p)
+              return st && st.size > 0 ? p : ''
+            } catch (e) { return '' }
+          }
+          const prev = (this.data.records || []).find(r => r.id === record.id)
           return {
             ...record,
             id: record.id,
-            result_image: resultImage,
-            sketch_image: sketchImage,
+            result_image: prev ? validLocal(prev.result_image) : '',
+            sketch_image: prev ? validLocal(prev.sketch_image) : '',
+            result_image_http: toHttp(resultImage),
+            sketch_image_http: toHttp(sketchImage),
             has_sketch: !!sketchImage,
             service_type: record.service_type || 'combined',
             service_type_text: SERVICE_TYPE_MAP[record.service_type] || this.data.tHistoryDefaultServiceType,
@@ -270,12 +298,17 @@ Page({
           }
         })
 
+        const merged = refresh ? newRecords : [...this.data.records, ...newRecords]
+        const seen = new Set()
+        const deduped = merged.filter(r => seen.has(r.id) ? false : (seen.add(r.id), true))
         this.setData({
-          records: refresh ? newRecords : [...this.data.records, ...newRecords],
+          records: deduped,
           page: currentPage + 1,
           hasMore: res.records.length === this.data.pageSize,
           loading: false
         })
+        // http 图片真机 image 组件不加载，下载到本地再显示（原始地址在 *_http）
+        this.downloadImagesToLocal(newRecords)
       } else {
         console.error('API返回错误:', res)
         this.setData({ loading: false })
@@ -285,6 +318,59 @@ Page({
       this.setData({ loading: false })
       wx.showToast({ title: this.data.tHistoryLoadFail, icon: 'none' })
     }
+  },
+
+  onImageLoad(e) {
+    console.log('历史图片显示成功:', e.currentTarget.dataset.index, e.currentTarget.dataset.type, e.detail.width, e.detail.height)
+  },
+
+  downloadImagesToLocal(newRecords) {
+    const jobs = []
+    newRecords.forEach(record => {
+      [['result_image_http', 'result_image'], ['sketch_image_http', 'sketch_image']].forEach(([httpField, displayField]) => {
+        const httpUrl = record[httpField]
+        if (!httpUrl || !httpUrl.startsWith('http')) return
+        if (record[displayField]) return
+        jobs.push(new Promise(resolve => {
+          // HIST_IMG_V4: 不指定 filePath（指定路径曾出现文件未落盘却 setData 的 404），用临时文件并校验存在
+          const attempt = (left) => {
+            wx.downloadFile({
+              url: httpUrl,
+              success: (res) => {
+                const p = res.tempFilePath
+                let okFile = false
+                if (res.statusCode === 200 && p) {
+                  try { const st = wx.getFileSystemManager().statSync(p); okFile = st && st.size > 0 } catch (e) {}
+                }
+                if (okFile) resolve({ id: record.id, displayField, path: p })
+                else if (left > 0) attempt(left - 1)
+                else { console.error('HIST_IMG_V4 下载失败:', record.id, displayField, res.statusCode, httpUrl); resolve(null) }
+              },
+              fail: (err) => {
+                if (left > 0) attempt(left - 1)
+                else { console.error('HIST_IMG_V4 下载失败:', record.id, displayField, err && err.errMsg, httpUrl); resolve(null) }
+              }
+            })
+          }
+          attempt(1)
+        }))
+      })
+    })
+    if (!jobs.length) return
+    Promise.all(jobs).then(results => {
+      const ok = results.filter(Boolean)
+      if (!ok.length) return
+      const records = this.data.records.map(r => {
+        const mine = ok.filter(x => x.id === r.id)
+        if (!mine.length) return r
+        const next = { ...r }
+        mine.forEach(x => { next[x.displayField] = x.path })
+        return next
+      })
+      this.setData({ records }, () => {
+        console.log('HIST_IMG_V5 本地图片已统一更新:', ok.length, '张') 
+      })
+    })
   },
 
   loadMore() {
@@ -344,8 +430,8 @@ Page({
     wx.showLoading({ title: this.data.tHistoryGeneratingCombined })
 
     const images = []
-    if (record.result_image) images.push({ url: record.result_image, label: this.data.tHistoryResultLabel })
-    if (record.sketch_image) images.push({ url: record.sketch_image, label: this.data.tHistorySketchLabel })
+    if (record.result_image_http) images.push({ url: record.result_image_http, label: this.data.tHistoryResultLabel })
+    if (record.sketch_image_http) images.push({ url: record.sketch_image_http, label: this.data.tHistorySketchLabel })
 
     const TARGET_WIDTH = 1080
     const LABEL_HEIGHT = 60
@@ -491,22 +577,45 @@ Page({
     })
   },
 
-  onImageError(e) {
-    const index = e.currentTarget.dataset.index
-    const records = this.data.records
-    if (records[index]) {
-      records[index].result_image = '/images/empty-device.svg'
-      this.setData({ records })
-    }
+  // 素描图做短剧：先选风格，再生成
+  makeSketchDrama(e) {
+    const id = e.currentTarget.dataset.id
+    const record = this.data.records.find(r => r.id === id)
+    if (!record || !record.sketch_image || this.data.dramaGenerating) return
+    wx.showActionSheet({
+      itemList: SKETCH_STYLES.map(s => s.label),
+      success: (res) => {
+        const style = SKETCH_STYLES[res.tapIndex].value
+        let httpUrl = record.sketch_image_http || record.sketch_image
+        if (httpUrl.startsWith('/static/')) httpUrl = API_BASE_URL + httpUrl
+        this.setData({ dramaRecordId: id })
+        startSketchDrama(this, httpUrl, style)
+      }
+    })
   },
 
-  onSketchError(e) {
+  saveDramaVideo() {
+    saveDramaVideoFile(this.data.dramaVideoUrl)
+  },
+
+  onImageError(e) { this._handleImgError(e, 'result_image') },
+
+  onSketchError(e) { this._handleImgError(e, 'sketch_image') },
+
+  // HIST_IMG_V4: 显示失败清空坏路径并重新下载一次，防毒化
+  _handleImgError(e, displayField) {
     const index = e.currentTarget.dataset.index
-    const records = this.data.records
-    if (records[index]) {
-      records[index].sketch_image = '/images/empty-device.svg'
-      this.setData({ records })
-    }
+    const record = this.data.records[index]
+    console.error('HIST_IMG_V4 图片显示失败:', index, displayField, e.detail && e.detail.errMsg)
+    if (!record) return
+    const key = record.id + '_' + displayField
+    this._imgRetry = this._imgRetry || {}
+    const records = this.data.records.map(r => r.id === record.id ? { ...r, [displayField]: '' } : r)
+    this.setData({ records })
+    if (this._imgRetry[key]) return
+    this._imgRetry[key] = true
+    const fresh = records.find(r => r.id === record.id)
+    if (fresh) this.downloadImagesToLocal([fresh])
   },
 
   showDownloadMenu(e) {
@@ -541,6 +650,15 @@ Page({
   },
 
   downloadImage(imageUrl, imageType) {
+    // 已下载到本地的图片直接存相册
+    if (imageUrl && !imageUrl.startsWith('http')) {
+      wx.saveImageToPhotosAlbum({
+        filePath: imageUrl,
+        success: () => wx.showToast({ title: this.data.tHistorySavedToAlbum.replace('{type}', imageType), icon: 'success' }),
+        fail: () => wx.showToast({ title: this.data.tHistorySaveFail, icon: 'none' })
+      })
+      return
+    }
     wx.showLoading({ title: this.data.tHistoryDownloading })
     
     wx.downloadFile({
