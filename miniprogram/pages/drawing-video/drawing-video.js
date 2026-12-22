@@ -1,6 +1,7 @@
 // pages/drawing-video/drawing-video.js
 const { generateDrawingVideo } = require('../../api/hair.js')
 const { refreshUserInfo } = require('../../utils/auth.js')
+const { ensureBalance, handleBalanceError } = require('../../utils/balanceCheck.js')
 const { API_BASE_URL, PRICING } = require('../../utils/constants.js')
 const { onLocaleChange } = require('../../utils/i18n.js')
 const { getToken } = require('../../utils/storage.js')
@@ -297,6 +298,11 @@ Page({
 
   async _startGeneration() {
     const isRegenerate = this.data.videoReady || !!this.data.videoUrl
+    // BALANCE_POPUP_V1 预检：首次只收视频费200/100，重新生成288/146
+    const okBalance = await ensureBalance(isRegenerate
+      ? { normalCost: 288, vipCost: 146, serviceName: '手绘视频重新生成' }
+      : { normalCost: 200, vipCost: 100, serviceName: '手绘视频' })
+    if (!okBalance) { this.setData({ generating: false }); return }
     this.setData({
       generating: true,
       error: '',
@@ -440,6 +446,8 @@ Page({
           }
           tryShowSketch()
         }, 20000)
+      } else if (handleBalanceError(res, { serviceName: '手绘视频', vipCost: isRegenerate ? 146 : 100 })) {
+        this.setData({ generating: false, error: '' })
       } else {
         this.setData({
           generating: false,
@@ -452,10 +460,14 @@ Page({
         this._animTimer = null
       }
       console.error('生成视频失败:', e)
-      this.setData({
-        generating: false,
-        error: this.data.tErrorGenerateFail
-      })
+      if (handleBalanceError(e, { serviceName: '手绘视频', vipCost: isRegenerate ? 146 : 100 })) {
+        this.setData({ generating: false, error: '' })
+      } else {
+        this.setData({
+          generating: false,
+          error: this.data.tErrorGenerateFail
+        })
+      }
     }
   },
 

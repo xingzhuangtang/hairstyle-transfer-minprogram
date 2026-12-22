@@ -72,6 +72,7 @@
         <button class="action-btn save-btn" bindtap="saveVideo" data-url="{{record.video_url}}" data-id="{{record.id}}">
           💾 {{tSave}}
         </button>
+        <button class="action-btn share-btn" open-type="share" data-desc="{{record.template_name || record.template}}">{{tShareDrama}}</button>
         <button class="action-btn delete-btn" bindtap="deleteRecord" data-id="{{record.id}}">
           🗑️ 删除
         </button>

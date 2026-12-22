@@ -98,6 +98,10 @@ def wechat_login():
 
         if result['success']:
             return jsonify(result)
+        elif result.get('code') == 'ACCOUNT_DEACTIVATED':
+            # DEACTIVATE_FIX_V1
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': 'ACCOUNT_DEACTIVATED'}), 403
         else:
             return jsonify({'error': result['error']}), 400
 
@@ -155,9 +159,13 @@ def phone_login():
         
         if result['success']:
             return jsonify(result)
+        elif result.get('code') == 'ACCOUNT_DEACTIVATED':
+            # DEACTIVATE_FIX_V1
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': 'ACCOUNT_DEACTIVATED'}), 403
         else:
             return jsonify({'error': result['error']}), 400
-            
+
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -177,12 +185,16 @@ def bind_phone():
         user = g.current_user
         auth_service = AuthService()
         result = auth_service.bind_phone_with_merge(user.id, phone, code)
-        
+
         if result['success']:
             return jsonify(result)
+        elif result.get('code') == 'ACCOUNT_DEACTIVATED':
+            # DEACTIVATE_FIX_V1
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': 'ACCOUNT_DEACTIVATED'}), 403
         else:
             return jsonify({'error': result['error']}), 400
-            
+
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -202,12 +214,16 @@ def merge_account():
         user = g.current_user
         auth_service = AuthService()
         result = auth_service.bind_phone_with_merge(user.id, phone, code)
-        
+
         if result['success']:
             return jsonify(result)
+        elif result.get('code') == 'ACCOUNT_DEACTIVATED':
+            # DEACTIVATE_FIX_V1
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': 'ACCOUNT_DEACTIVATED'}), 403
         else:
             return jsonify({'error': result['error']}), 400
-            
+
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -278,11 +294,13 @@ def get_user_info():
         hair_service = HairService()
         member_service = MemberService()
 
+        from auth import is_experiment_user
         return jsonify({
             'success': True,
             'user': user.to_dict(),
             'balance': hair_service.get_user_balance(user),
-            'member': member_service.get_member_info(user)
+            'member': member_service.get_member_info(user),
+            'experiment_mode': is_experiment_user(user.id),
         })
 
     except Exception as e:
@@ -292,16 +310,16 @@ def get_user_info():
 @api_bp.route('/account/check-guest-bonus', methods=['POST'])
 @login_required
 def check_guest_bonus():
-    """游客检查是否符合 4 小时续赠条件"""
-    try:
-        user = g.current_user
-        account_service = AccountService()
-        result = account_service.check_and_grant_guest_bonus(user)
-
-        return jsonify(result)
-
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+    """OLD_COPY_FIX_V1: 续赠已下线。兼容旧前端调用，只返回无续赠
+    与注册引导，不再发放、不再返回可领取时间字段。"""
+    return jsonify({
+        'success': True,
+        'bonus_added': False,
+        'hairs': 0,
+        'action': 'register',
+        'code': 'NO_AUTO_RENEW',
+        'message': '免费额度无续赠；游客完成新用户注册，再送 3 次免费生成（264 根发丝）',
+    })
 
 
 @api_bp.route('/guest/bonus-status', methods=['GET'])
@@ -1619,19 +1637,27 @@ def delete_drama_history_record():
 @api_bp.route('/account/register-bonus', methods=['POST'])
 @login_required
 def register_bonus():
-    """注册时自动赠送头发丝"""
+    """注册赠送补发（PROMISE_FIX_V1）
+
+    正常注册已在绑手机事务内自动发放；本接口只给修复前注册、没领到的
+    老用户补发。必须已绑定手机号，未绑手机的游客拒绝；原子防重，
+    重复调用不双领。
+    """
     try:
         from account_service import AccountService
         account_service = AccountService()
         user = g.current_user
-        
+
         result = account_service.register_user(user)
-        
+
         if result['success']:
+            result['user'] = user.to_dict()
             return jsonify(result)
         else:
-            return jsonify({'error': result['error']}), 400
-            
+            status = 403 if result.get('code') == 'NOT_REGISTERED' else 400
+            return jsonify({'error': result['error'],
+                            'code': result.get('code')}), status
+
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -1639,35 +1665,23 @@ def register_bonus():
 @api_bp.route('/account/check-bonus', methods=['POST'])
 @login_required
 def check_bonus():
-    """检查并添加余额不足时的自动赠送头发丝"""
-    try:
-        from account_service import AccountService
-        from datetime import datetime, timedelta
-        account_service = AccountService()
-        user = g.current_user
-
-        result = account_service.check_and_add_bonus_for_insufficient(user)
-
-        if result['success']:
-            # 添加提醒时间信息
-            # 查找最近一次余额不足提醒
-            from models import InsufficientReminder
-            last_reminder = InsufficientReminder.query.filter_by(
-                user_id=user.id
-            ).order_by(InsufficientReminder.reminded_at.desc()).first()
-
-            if last_reminder:
-                # 计算可领取免费额度的时间
-                available_at = last_reminder.reminded_at + timedelta(hours=4)
-                result['reminder_time'] = last_reminder.reminded_at.isoformat()
-                result['available_at'] = available_at.isoformat()
-
-            return jsonify(result)
-        else:
-            return jsonify({'error': result['error']}), 400
-
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    """OLD_COPY_FIX_V1: 余额不足自动赠送已下线。兼容旧调用，只返回
+    无续赠与注册/充值引导，不再发放、不再返回可领取时间字段。"""
+    user = g.current_user
+    if getattr(user, 'user_type', None) == 'guest':
+        action = 'register'
+        message = '免费额度无续赠；完成新用户注册，再送 3 次免费生成（264 根发丝）'
+    else:
+        action = 'recharge'
+        message = '免费额度无续赠；可充值发丝，或升级会员享会员专享价'
+    return jsonify({
+        'success': True,
+        'bonus_added': False,
+        'hairs': 0,
+        'action': action,
+        'code': 'NO_AUTO_RENEW',
+        'message': message,
+    })
 
 
 @api_bp.route('/account/deactivate', methods=['POST'])
@@ -1699,11 +1713,16 @@ def confirm_deactivate():
         user = g.current_user
         
         result = account_service.deactivate_account(user)
-        
+
         if result['success']:
             return jsonify(result)
         else:
-            return jsonify({'error': result['error']}), 400
+            # DEACTIVATE_FIX_V1: 带 code 返回；注销类拒绝用 403
+            code = result.get('code', 'DEACTIVATE_FAILED')
+            status = 403 if code in ('ACCOUNT_DEACTIVATED',
+                                      'DEVELOPER_ACCOUNT_CANNOT_DEACTIVATE') else 400
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': code}), status
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -1913,6 +1932,179 @@ def reset_test_user():
 
 
 # ============================================
+# 实验账号接口（EXPERIMENT_V1）
+# 仅 EXPERIMENT_MODE_ENABLED=true 且 user_id 在 EXPERIMENT_USER_IDS 时可用；
+# 其余情况（含生产关开关、普通用户、未登录）一律 404，不暴露接口存在。
+# 快照为进程内存保存：首次改动前自动存实验前状态，重启后端后快照丢失，
+# 此时一键恢复走默认状态（注册/普通/梳子264/剪刀0）。不新建表、无迁移。
+# ============================================
+
+# REVIEW_FIX_V1: 快照仅实验账号使用（预期单用户），进程内存保存；上限10个防未来多账号时无限增长，超限清最旧。
+_EXPERIMENT_SNAPSHOT_MAX = 10
+_experiment_snapshots = {}
+
+
+def _experiment_guard():
+    """返回实验用户；非实验（含开关关）返回 None，调用方回 404。"""
+    from auth import is_experiment_user
+    user = g.current_user
+    if not user or not is_experiment_user(user.id):
+        return None
+    return user
+
+
+def _experiment_snapshot(user):
+    if user.id not in _experiment_snapshots:
+        while len(_experiment_snapshots) >= _EXPERIMENT_SNAPSHOT_MAX:
+            _experiment_snapshots.pop(next(iter(_experiment_snapshots)))  # 清最旧
+        _experiment_snapshots[user.id] = {
+            'scissor_hairs': user.scissor_hairs,
+            'comb_hairs': user.comb_hairs,
+            'member_level': user.member_level,
+            'member_expire_at': user.member_expire_at,
+            'user_type': user.user_type,
+            'guest_bonus_used_count': user.guest_bonus_used_count,
+            'last_guest_bonus_time': user.last_guest_bonus_time,
+            'registered_bonus_used_count': user.registered_bonus_used_count,
+            'last_registered_bonus_time': user.last_registered_bonus_time,
+        }
+        print(f"EXPERIMENT_V1 snapshot saved user_id={user.id}", flush=True)
+
+
+def _experiment_state(user):
+    return {
+        'user_id': user.id,
+        'user_type': user.user_type,
+        'member_level': user.member_level,
+        'member_expire_at': user.member_expire_at.isoformat() if user.member_expire_at else None,
+        'is_vip': user.is_vip(),
+        'scissor_hairs': user.scissor_hairs,
+        'comb_hairs': user.comb_hairs,
+        'total_hairs': (user.scissor_hairs or 0) + (user.comb_hairs or 0),
+        'has_snapshot': user.id in _experiment_snapshots,
+    }
+
+
+@api_bp.route('/experiment/status', methods=['GET'])
+@login_required
+def experiment_status():
+    user = _experiment_guard()
+    if user is None:
+        return jsonify({'error': 'Not Found'}), 404
+    return jsonify({'success': True, 'experiment_mode': True,
+                    'state': _experiment_state(user), 'user': user.to_dict()})
+
+
+@api_bp.route('/experiment/reset-balance', methods=['POST'])
+@login_required
+def experiment_reset_balance():
+    user = _experiment_guard()
+    if user is None:
+        return jsonify({'error': 'Not Found'}), 404
+    try:
+        data = request.get_json(silent=True) or {}
+        if 'scissor_hairs' not in data and 'comb_hairs' not in data:
+            return jsonify({'success': False, 'error': '需传 scissor_hairs 和/或 comb_hairs'}), 400
+        values = {}
+        for field in ('scissor_hairs', 'comb_hairs'):
+            if field in data:
+                v = data[field]
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 1000000:
+                    return jsonify({'success': False, 'error': f'{field} 须为 0-1000000 整数'}), 400
+                values[field] = v
+        _experiment_snapshot(user)
+        for field, v in values.items():
+            setattr(user, field, v)
+        db.session.commit()
+        print(f"EXPERIMENT_V1 reset-balance user_id={user.id} {values} "
+              f"total={_experiment_state(user)['total_hairs']}", flush=True)
+        return jsonify({'success': True, 'message': '实验余额已重置',
+                        'state': _experiment_state(user), 'user': user.to_dict()})
+    except Exception as e:
+        db.session.rollback()
+        print(f"EXPERIMENT_V1 reset-balance failed user_id={user.id} error={e}", flush=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@api_bp.route('/experiment/identity', methods=['POST'])
+@login_required
+def experiment_identity():
+    user = _experiment_guard()
+    if user is None:
+        return jsonify({'error': 'Not Found'}), 404
+    try:
+        from datetime import timedelta
+        data = request.get_json(silent=True) or {}
+        identity = data.get('identity')
+        if identity not in ('guest', 'registered', 'member', 'expired_member'):
+            return jsonify({'success': False,
+                            'error': 'identity 须为 guest/registered/member/expired_member'}), 400
+        _experiment_snapshot(user)
+        if identity == 'guest':
+            # 仅改 user_type 模拟游客（不解绑手机/openid）；赠送计数清零便于测游客额度
+            user.user_type = 'guest'
+            user.member_level = 'normal'
+            user.member_expire_at = None
+            user.guest_bonus_used_count = 0
+            user.last_guest_bonus_time = None
+        elif identity == 'registered':
+            user.user_type = 'registered'
+            user.member_level = 'normal'
+            user.member_expire_at = None
+            user.registered_bonus_used_count = 0
+            user.last_registered_bonus_time = None
+        elif identity == 'member':
+            user.user_type = 'registered'
+            user.member_level = 'vip'
+            user.member_expire_at = datetime.now() + timedelta(days=365)
+        else:  # expired_member
+            user.user_type = 'registered'
+            user.member_level = 'vip'
+            user.member_expire_at = datetime.now() - timedelta(days=1)
+        db.session.commit()
+        print(f"EXPERIMENT_V1 identity user_id={user.id} identity={identity} "
+              f"user_type={user.user_type} member_level={user.member_level} "
+              f"expire_at={user.member_expire_at}", flush=True)
+        return jsonify({'success': True, 'message': f'已切换为 {identity}',
+                        'state': _experiment_state(user), 'user': user.to_dict()})
+    except Exception as e:
+        db.session.rollback()
+        print(f"EXPERIMENT_V1 identity failed user_id={user.id} error={e}", flush=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@api_bp.route('/experiment/restore', methods=['POST'])
+@login_required
+def experiment_restore():
+    user = _experiment_guard()
+    if user is None:
+        return jsonify({'error': 'Not Found'}), 404
+    try:
+        snap = _experiment_snapshots.pop(user.id, None)
+        if snap:
+            for field, v in snap.items():
+                setattr(user, field, v)
+            restored = 'snapshot'
+        else:
+            # 无快照（如后端重启后）：恢复默认实验前状态
+            user.user_type = 'registered'
+            user.member_level = 'normal'
+            user.member_expire_at = None
+            user.scissor_hairs = 0
+            user.comb_hairs = 264
+            restored = 'default'
+        db.session.commit()
+        print(f"EXPERIMENT_V1 restore user_id={user.id} restored={restored} "
+              f"state={_experiment_state(user)}", flush=True)
+        return jsonify({'success': True, 'message': '已一键恢复', 'restored': restored,
+                        'state': _experiment_state(user), 'user': user.to_dict()})
+    except Exception as e:
+        db.session.rollback()
+        print(f"EXPERIMENT_V1 restore failed user_id={user.id} error={e}", flush=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ============================================
 # 用户协议与隐私政策接口
 # ============================================
 
@@ -1946,9 +2138,9 @@ def get_user_agreement():
 <p>4. 用户注销账号时，剩余发丝将自动作废。</p>
 
 <h2>五、会员服务</h2>
-<p>1. VIP 会员享受服务价格 50% 折扣优惠。</p>
+<p>1. VIP 会员享受会员专享价：发型提取 10 发丝/次、发型迁移 20 发丝/次、素描/综合/一句话生成发型 46 发丝/次、手绘视频 146 发丝/次、短剧主角/发型立体展示 600 发丝/次。</p>
 <p>2. 会员有效期为 365 天，到期后自动降级为普通用户。</p>
-<p>3. 会员到期前 30 天、15 天、7 天、3 天、1 天，平台将发送提醒通知。</p>
+<p>3. 会员到期时间可在个人中心查看；到期后自动降级为普通用户，续费后恢复会员专享价。</p>
 <p>4. 会员购买即赠送 1000 发丝。</p>
 
 <h2>六、用户行为规范</h2>
@@ -2031,7 +2223,7 @@ def get_privacy_policy():
 <p>我们可能将收集的信息用于以下用途：</p>
 <p>1. 提供发型迁移服务，处理用户上传图片。</p>
 <p>2. 记录消费、充值历史，管理虚拟财产。</p>
-<p>3. 会员到期提醒、余额不足提醒等服务通知。</p>
+<p>3. 账户状态、余额与服务结果等服务通知。</p>
 <p>4. 改进服务质量，优化用户体验。</p>
 <p>5. 防范欺诈和滥用，保障服务安全。</p>
 
@@ -2371,7 +2563,7 @@ def admin_refund_applications():
         query = RefundApplication.query
 
         # 按状态筛选
-        if status != 'all' and status in ('pending', 'approved', 'rejected'):
+        if status != 'all' and status in ('pending', 'approved', 'rejected', 'processing', 'failed', 'manual'):
             query = query.filter_by(status=status)
 
         # 按手机号搜索
@@ -2395,6 +2587,11 @@ def admin_refund_applications():
                 'applicant_phone': a.applicant_phone,
                 'refund_type': a.refund_type,
                 'refund_amount': float(a.refund_amount) if a.refund_amount else 0,
+                'actual_refund_amount': float(a.actual_refund_amount) if getattr(a, 'actual_refund_amount', None) is not None else None,
+                'order_id': getattr(a, 'order_id', None),
+                'order_no': getattr(a, 'order_no', None),
+                'refund_no': getattr(a, 'refund_no', None),
+                'hairs_deducted': getattr(a, 'hairs_deducted', 0) or 0,
                 'reason': a.reason,
                 'status': a.status,
                 'approved_at': a.approved_at.isoformat() if a.approved_at else None,
@@ -2413,6 +2610,37 @@ def admin_refund_applications():
         return jsonify({'error': '服务器内部错误'}), 500
 
 
+@api_bp.route('/admin/refund/applications/<int:application_id>/approve', methods=['POST'])
+@api_bp.route('/admin/refund/applications/<int:application_id>/reject', methods=['POST'])
+def admin_refund_decide(application_id):
+    """管理员审批退款（REFUND_FIX_V1：POST + 开发者鉴权，action 显式分支）"""
+    try:
+        from auth import is_developer
+        if not is_developer():
+            return jsonify({'error': '无权访问此接口'}), 403
+        action = 'approve' if request.path.endswith('/approve') else 'reject'
+        data = request.get_json(silent=True) or {}
+        rejection_reason = (data.get('rejection_reason') or data.get('reason') or '').strip()
+        if action == 'reject' and not rejection_reason:
+            return jsonify({'error': '拒绝退款必须填写拒绝原因'}), 400
+        admin = AuthService().get_current_user()
+        from refund_service import RefundService
+        result = RefundService().approve_application(
+            application_id=application_id,
+            admin_user_id=admin.id if admin else 0,
+            action=action,
+            rejection_reason=rejection_reason or None,
+        )
+        if result.get('success'):
+            return jsonify(result)
+        return jsonify(result), 400
+    except Exception as e:
+        db.session.rollback()
+        import logging
+        logging.error(f'[REFUND_FIX_V1] Admin refund decide error: {e}')
+        return jsonify({'error': '服务器内部错误'}), 500
+
+
 # ==================== 微信虚拟支付 API（iOS端）====================
 
 @api_bp.route("/virtual-pay/create-order", methods=["POST"])
@@ -2425,6 +2653,7 @@ def create_virtual_pay_order():
         from virtual_payment_service import WeChatVirtualPayService
         from models import RechargeRecord, MemberOrder
         from config import DEVELOPER_MODE_ENABLED, DEVELOPER_ACCOUNTS
+        from auth import is_experiment_user
 
         user = g.current_user
         data = request.get_json()
@@ -2454,12 +2683,31 @@ def create_virtual_pay_order():
         if not goods_id:
             return jsonify({"error": "商品配置错误"}), 400
 
+        # MONEY_FIX_V1 服务端价格表校验：金额/商品/env 不由客户端决定
+        import os as _os
+        env = 1 if _os.getenv("WECHAT_PAY_ENV", "production") == "sandbox" else 0
+        try:
+            amount = float(amount)
+        except (TypeError, ValueError):
+            return jsonify({"error": "金额不合法"}), 400
+        if order_type == "recharge":
+            if amount not in (10.0, 20.0, 50.0, 100.0) or goods_key != f"recharge_{int(amount)}":
+                return jsonify({"error": "充值金额与商品不匹配"}), 400
+        elif order_type == "member":
+            if amount != 99.0 or goods_key != "member_vip":
+                return jsonify({"error": "会员金额与商品不匹配"}), 400
+        else:
+            return jsonify({"error": "不支持的订单类型"}), 400
+
         # 生成订单号
         order_no = f"VP{int(time.time())}{str(uuid.uuid4().hex[:8])}"
 
-        # 开发者模式：直接标记为成功
+        # 开发者/实验账号：建单即发货（免付），订单金额记 0、payment_method 标记，
+        # 不污染收入统计；实验优先于开发者标记。DEV_GRANT_V1 / EXPERIMENT_V1
         is_developer = DEVELOPER_MODE_ENABLED and user.id in DEVELOPER_ACCOUNTS
-        payment_status = "success" if is_developer else "pending"
+        grant_kind = 'experiment' if is_experiment_user(user.id) else ('developer' if is_developer else None)
+        grant_marker = 'EXPERIMENT_V1' if grant_kind == 'experiment' else 'DEV_GRANT_V1'
+        payment_status = "success" if grant_kind else "pending"
 
         # 根据订单类型创建记录
         if order_type == "recharge":
@@ -2476,43 +2724,52 @@ def create_virtual_pay_order():
             order = RechargeRecord(
                 user_id=user.id,
                 order_no=order_no,
-                amount=float(amount),
+                amount=0 if grant_kind else float(amount),
                 scissor_hairs=scissor_hairs,
                 comb_hairs=comb_hairs,
-                payment_method="wechat_virtual",
+                payment_method=grant_kind or "wechat_virtual",
                 payment_status=payment_status,
+                transaction_id=f"{grant_kind}:{order_no}" if grant_kind else None,
+                paid_at=datetime.now() if grant_kind else None,
             )
             db.session.add(order)
             
-            # 开发者模式：立即充值（加到正确的卡槽）
-            if is_developer:
+            # 开发者/实验：立即充值（加到正确的卡槽）
+            if grant_kind:
                 user.scissor_hairs += scissor_hairs
                 user.comb_hairs += comb_hairs
                 # 记录财务流水
                 from financial_service import FinancialService
                 FinancialService.record_recharge(
                     user_id=user.id,
-                    amount=float(amount),
-                    payment_method='wechat_virtual',
+                    amount=0,
+                    payment_method=grant_kind,
                     scissor_hairs=scissor_hairs,
                     comb_hairs=comb_hairs,
                     order_no=order_no,
-                    status='success'
+                    status='success',
+                    grant_marker=grant_marker
                 )
+                print(f"{grant_marker} grant recharge user_id={user.id} order_no={order_no} "
+                      f"list_amount={float(amount)} recorded_amount=0 "
+                      f"scissor=+{scissor_hairs} comb=+{comb_hairs}", flush=True)
         elif order_type == "member":
             order = MemberOrder(
                 user_id=user.id,
                 order_no=order_no,
                 member_level="vip",
-                amount=float(amount),
+                amount=0 if grant_kind else float(amount),
                 bonus_hairs=1000,
-                payment_method="wechat_virtual",
+                payment_method=grant_kind or "wechat_virtual",
                 payment_status=payment_status,
+                transaction_id=f"{grant_kind}:{order_no}" if grant_kind else None,
+                paid_at=datetime.now() if grant_kind else None,
+                expire_at=datetime.now() + timedelta(days=365),  # MONEY_FIX_V1
             )
             db.session.add(order)
             
-            # 开发者模式：立即开通会员
-            if is_developer:
+            # 开发者/实验：立即开通会员
+            if grant_kind:
                 user.member_level = "vip"
                 # 如果已经是未过期的会员，累计365天；否则从当前时间算365天
                 if user.member_expire_at and user.member_expire_at > datetime.now():
@@ -2524,12 +2781,15 @@ def create_virtual_pay_order():
                 from financial_service import FinancialService
                 FinancialService.record_member_purchase(
                     user_id=user.id,
-                    amount=float(amount),
-                    payment_method='wechat_virtual',
+                    amount=0,
+                    payment_method=grant_kind,
                     bonus_hairs=1000,
                     order_no=order_no,
-                    status='success'
+                    status='success',
+                    grant_marker=grant_marker
                 )
+                print(f"{grant_marker} grant member user_id={user.id} order_no={order_no} "
+                      f"list_amount={float(amount)} recorded_amount=0 bonus_comb=+1000", flush=True)
         else:
             return jsonify({"error": "不支持的订单类型"}), 400
 
@@ -2551,7 +2811,8 @@ def create_virtual_pay_order():
             "success": True,
             "order_no": order_no,
             "virtual_pay_params": pay_params,
-            "is_developer_mode": is_developer,  # 前端可根据此字段决定是否轮询
+            "is_developer_mode": bool(grant_kind),  # 前端可根据此字段决定是否轮询（兼容旧字段）
+            "grant_kind": grant_kind,
         })
 
     except Exception as e:
@@ -2578,6 +2839,9 @@ def virtual_pay_callback():
         logging.info(f"虚拟支付回调: IP={request.remote_addr}, data={callback_data}")
 
         verified_data = virtual_pay_service.verify_callback(callback_data)
+        if not verified_data:
+            logging.warning("MONEY_FIX_V1 回调验签失败，拒绝发货")
+            return jsonify({"return_code": "FAIL", "return_msg": "签名验证失败"}), 400
 
         if "PayInfo" in verified_data and isinstance(verified_data["PayInfo"], dict):
             verified_data.update(verified_data["PayInfo"])
@@ -2599,7 +2863,7 @@ def virtual_pay_callback():
             if order:
                 callback_fee = (verified_data.get("Fee") or verified_data.get("total_fee") or 0)
                 callback_amount = float(callback_fee) / 100
-                if callback_amount > 0 and abs(float(order.amount) - callback_amount) > 0.01:
+                if callback_amount <= 0 or abs(float(order.amount) - callback_amount) > 0.01:  # MONEY_FIX_V1 无金额也拒绝
                     logging.error(f"充值回调金额不匹配：订单={order.amount}, 回调={callback_amount}, raw_fee={callback_fee}")
                     return jsonify({"return_code": "FAIL", "return_msg": "金额不匹配"}), 400
                 result = payment_service.process_recharge_success(order_no, transaction_id)
@@ -2614,7 +2878,7 @@ def virtual_pay_callback():
                 if order:
                     callback_fee = (verified_data.get("Fee") or verified_data.get("total_fee") or 0)
                     callback_amount = float(callback_fee) / 100
-                    if callback_amount > 0 and abs(float(order.amount) - callback_amount) > 0.01:
+                    if callback_amount <= 0 or abs(float(order.amount) - callback_amount) > 0.01:  # MONEY_FIX_V1 无金额也拒绝
                         logging.error(f"会员回调金额不匹配：订单={order.amount}, 回调={callback_amount}, raw_fee={callback_fee}")
                         return jsonify({"return_code": "FAIL", "return_msg": "金额不匹配"}), 400
                     result = payment_service.process_member_success(order_no, transaction_id)
@@ -2707,20 +2971,28 @@ def virtual_pay_notify_success():
         if order.payment_status == 'success':
             return jsonify({"success": True, "message": "订单已处理"})
 
-        # 处理订单
-        transaction_id = data.get("transaction_id") or f"FRONTEND_{order_no}"
-
+        # MONEY_FIX_V1 前端通知不可信：必须向微信查单确认已支付才发货，
+        # 查不到/未支付/查单失败一律不发货，等待微信回调发货。
+        from virtual_payment_service import WeChatVirtualPayService
+        import os as _os
+        _env = 1 if _os.getenv("WECHAT_PAY_ENV", "production") == "sandbox" else 0
+        query = WeChatVirtualPayService().query_order(order_no, env=_env)
+        qdata = query.get("data") or {}
+        qstatus = str(query.get("status") or qdata.get("status") or qdata.get("trade_state") or "").upper()
+        if not query.get("success") or qstatus not in ("SUCCESS", "PAID", "0"):
+            logging.warning(f"MONEY_FIX_V1 notify-success 查单未确认已支付，不发货: {order_no} status={qstatus}")
+            return jsonify({"success": False, "payment_status": "pending",
+                            "message": "等待微信支付确认"}), 202
+        transaction_id = qdata.get("transaction_id") or qdata.get("TransactionId") or f"QUERY_{order_no}"
         if isinstance(order, RechargeRecord):
             result = PaymentService().process_recharge_success(order_no, transaction_id)
         else:
             result = PaymentService().process_member_success(order_no, transaction_id)
-
         if result.get('success'):
-            logging.info(f"前端虚拟支付成功通知处理成功: {order_no}")
+            logging.info(f"MONEY_FIX_V1 查单确认后发货成功: {order_no}")
             return jsonify({"success": True, "message": "订单处理成功"})
-        else:
-            logging.error(f"前端虚拟支付成功通知处理失败: {order_no}, error={result.get('error')}")
-            return jsonify({"error": result.get('error', '处理失败')}), 500
+        logging.error(f"MONEY_FIX_V1 发货失败: {order_no}, error={result.get('error')}")
+        return jsonify({"error": result.get('error', '处理失败')}), 500
 
     except Exception as e:
         import logging
@@ -2995,33 +3267,43 @@ def proxy_video():
 
 @api_bp.route('/referral/track', methods=['POST'])
 def referral_track():
-    """追踪扫码来源（新用户通过扫码进入时调用）"""
+    """
+    SHARE_ATTR_V1: 分享/扫码归因上报。
+    body {scene: 推广码, ref: 推广码} 任一或两者同值（分享 path 带 ref，
+    扫码 scene 即推广码）。终态（bound/already_bound/self_referral/
+    invalid/device_blocked）一律 HTTP 200 + status + clear_pending=True，
+    前端清 pending、不弹错；未登录 401 / 异常 500 时 clear_pending=False，
+    前端保留 pending 待登录后补报或稍后重试。老用户可上报，已有上级不覆盖。
+    """
     try:
-        from referral_service import ReferralService
-        referral_service = ReferralService()
-        data = request.get_json()
-        scene = data.get('scene', '').strip()
-
-        if not scene:
-            return jsonify({'error': 'scene参数不能为空'}), 400
-
-        # 尝试获取当前用户（如果已登录）
-        from models import AuthService
-        auth_service = AuthService()
-        user = auth_service.get_current_user()
-
+        # auth.py 现行 AuthService（旧实现误用 models 死代码，不查注销）
+        user = AuthService().get_current_user()
         if not user:
-            return jsonify({'error': '请先登录', 'code': 401}), 401
+            return jsonify({'success': False, 'status': 'unauthenticated',
+                            'bound': False, 'clear_pending': False,
+                            'error': '请先登录', 'code': 401}), 401
+        if getattr(user, 'is_deactivated', False):
+            return jsonify({'success': False, 'status': 'deactivated',
+                            'bound': False, 'clear_pending': True,
+                            'error': '账号已注销', 'code': 403}), 403
 
-        result = referral_service.track_referral(user.id, scene)
-        if result.get('success'):
-            return jsonify(result)
-        else:
-            # 推广关系不存在或无效时不报错，静默处理
-            return jsonify({'success': False, 'message': result.get('error', '追踪失败')})
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            data = {}
+        code = (data.get('ref') or data.get('scene')
+                or data.get('referral_code') or data.get('code') or '')
+
+        from referral_service import ReferralService
+        result = ReferralService().track_referral(user.id, code)
+        if result.get('status') == 'error':
+            return jsonify(result), 500
+        return jsonify(result)
 
     except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        print(f"SHARE_ATTR_V1 track 异常: {e}")
+        return jsonify({'success': False, 'status': 'error',
+                        'bound': False, 'clear_pending': False,
+                        'error': '追踪失败，请重试'}), 500
 
 
 @api_bp.route('/referral/piggy-bank', methods=['GET'])
@@ -3123,36 +3405,32 @@ def withdrawal_records():
 @api_bp.route('/refund/recharge-options', methods=['GET'])
 @login_required
 def get_refund_recharge_options():
-    """
-    获取充值退款可选金额列表
-    返回用户的充值记录，标注是否可退（绿色=可退，灰色=不可退）
-    """
+    """充值退款可选订单（REFUND_FIX_V1：refund_enabled 校验、通道分流、已退累计封顶）"""
     try:
         from models import RechargeRecord, RefundApplication
+        from refund_service import RefundService, MANUAL_PAYMENT_METHODS, BLOCKED_PAYMENT_METHODS
 
         user = g.current_user
+        if not getattr(user, 'refund_enabled', False):
+            return jsonify({'error': '退款申请权限未开通，请联系客服'}), 403
 
-        # 检查是否有待处理的退款申请
-        has_pending = RefundApplication.query.filter_by(
-            user_id=user.id, status='pending'
+        has_pending = RefundApplication.query.filter(
+            RefundApplication.user_id == user.id,
+            RefundApplication.status.in_(('pending', 'processing', 'manual')),
         ).first() is not None
 
-        # 获取所有充值记录（按时间倒序）
         orders = RechargeRecord.query.filter_by(
             user_id=user.id
         ).order_by(RechargeRecord.created_at.desc()).all()
-
-        # 获取用户当前剪刀发丝数
         scissor_hairs = user.scissor_hairs or 0
 
         options = []
         for order in orders:
-            amount = float(order.amount)
+            amount = float(order.amount or 0)
             order_scissor = order.scissor_hairs or 0
             status_val = order.payment_status
-
-            # 判断是否可退
             can_refund = False
+            manual = False
             refundable_amount = 0.0
             reason = ''
 
@@ -3162,28 +3440,42 @@ def get_refund_recharge_options():
                 reason = '已退款'
             elif status_val != 'success':
                 reason = f'状态: {status_val}'
+            elif amount <= 0 or order.payment_method in BLOCKED_PAYMENT_METHODS:
+                reason = '测试/免付订单不可退'
             elif order_scissor == 0:
                 reason = '发丝已耗尽'
             else:
-                # 计算可退金额：基于剩余剪刀发丝比例
+                already = RefundService.already_refunded_amount(order, 'recharge')
+                remaining_cash = round(amount - already, 2)
                 ratio = min(1.0, scissor_hairs / order_scissor) if order_scissor > 0 else 0
-                refundable_amount = round(amount * ratio, 2)
-                if refundable_amount > 0:
-                    can_refund = True
+                refundable_amount = round(min(remaining_cash, amount * ratio), 2)
+                if refundable_amount <= 0:
+                    reason = '发丝已耗尽或可退金额已退完'
+                elif order.payment_method in MANUAL_PAYMENT_METHODS or \
+                        (order.transaction_id and str(order.transaction_id).startswith('MANUAL_FIX')):
+                    manual = True
+                    reason = '需人工退款（虚拟支付等无自动通道），提交后联系客服'
+                elif order.payment_method != 'wechat':
+                    manual = True
+                    reason = '需人工退款，提交后联系客服'
                 else:
-                    reason = '发丝已耗尽'
+                    can_refund = True
 
             options.append({
                 'id': order.id,
+                'order_id': order.id,
+                'order_no': order.order_no,
                 'amount': amount,
                 'scissor_hairs': order_scissor,
                 'comb_hairs': order.comb_hairs or 0,
+                'payment_method': order.payment_method,
                 'payment_status': status_val,
                 'created_at': order.created_at.isoformat() if order.created_at else '',
                 'can_refund': can_refund,
+                'manual': manual,
                 'refundable_amount': refundable_amount,
                 'reason': reason,
-                'display': f"¥{amount}{' (可退¥' + f'{refundable_amount}' + ')' if can_refund else ' (' + reason + ')'}"
+                'display': f"¥{amount}{' (可退¥' + f'{refundable_amount}' + ')' if can_refund else ' (' + reason + ')' if reason else ''}"
             })
 
         return jsonify({
@@ -3192,7 +3484,6 @@ def get_refund_recharge_options():
             'has_pending_refund': has_pending,
             'current_scissor_hairs': scissor_hairs
         })
-
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -3200,134 +3491,36 @@ def get_refund_recharge_options():
 @api_bp.route('/refund/calculate', methods=['POST'])
 @login_required
 def calculate_refund():
-    """
-    计算退款核算清单
-    
-    根据退款类型和金额，计算：
-    - 应扣回发丝
-    - 剩余发丝
-    - 差额（不足部分）
-    - 现金抵扣金额
-    - 最终退款金额
-    """
+    """退款核算（REFUND_FIX_V1：服务端绑定订单封顶，会员金额服务端算，
+    查看清单不再通知管理员，只正式申请才通知）"""
     try:
-        from models import RechargeRecord, MemberOrder
-        from datetime import datetime
-        
-        data = request.get_json()
-        refund_type = data.get('refund_type')
-        refund_amount = data.get('refund_amount')
-        notify_admin = data.get('notify_admin', False)  # 是否通知管理员
-        
-        if not refund_type or refund_type not in ('recharge', 'membership'):
-            return jsonify({'error': '退款类型不合法'}), 400
-        
+        from refund_service import RefundService
         user = g.current_user
-        total_hairs = (user.scissor_hairs or 0) + (user.comb_hairs or 0)
-        
-        result = {
-            'refund_type': refund_type,
-            'user_info': {
-                'nickname': user.nickname or '未设置',
-                'phone': user.phone or '未绑定',
-                'user_id': user.id
-            }
+        if not getattr(user, 'refund_enabled', False):
+            return jsonify({'error': '退款申请权限未开通，请联系客服'}), 403
+        data = request.get_json(silent=True) or {}
+        refund_type = data.get('refund_type')
+        if refund_type not in ('recharge', 'membership'):
+            return jsonify({'error': '退款类型不合法'}), 400
+        try:
+            refund_amount = float(data['refund_amount']) if data.get('refund_amount') not in (None, '') else None
+        except (TypeError, ValueError):
+            return jsonify({'error': '退款金额不合法'}), 400
+        if refund_type == 'recharge' and (not refund_amount or refund_amount <= 0):
+            return jsonify({'error': '退款金额不合法'}), 400
+
+        q = RefundService().quote(user, refund_type, refund_amount,
+                                  order_id=data.get('order_id'))
+        if not q['success']:
+            return jsonify({'error': q['error'],
+                            'calculation': q.get('calculation')}), 400
+        result = {k: v for k, v in q.items() if k not in ('order', 'success')}
+        result['user_info'] = {
+            'nickname': user.nickname or '未设置',
+            'phone': user.phone or '未绑定',
+            'user_id': user.id,
         }
-        
-        if refund_type == 'recharge':
-            # 充值退款计算
-            order = RechargeRecord.query.filter_by(
-                user_id=user.id, payment_status='success'
-            ).order_by(RechargeRecord.created_at.desc()).first()
-
-            if not order:
-                return jsonify({'error': '没有可退款的充值订单'}), 400
-
-            # 按退款比例计算应扣回的发丝
-            # 梳子卡槽发丝是赠送的，客户未付费，退款时只扣回剪刀卡槽发丝
-            refund_ratio = float(refund_amount) / float(order.amount)
-            need_scissor = int(order.scissor_hairs * refund_ratio)
-            hairs_to_deduct = need_scissor
-
-            scissor_hairs = user.scissor_hairs or 0
-            cash_deduction = 0.0
-            actual_refund = float(refund_amount)
-
-            if scissor_hairs >= hairs_to_deduct:
-                # 剪刀发丝充足，全额退款
-                pass
-            else:
-                # 剪刀发丝不足，差额用现金抵扣（0.01元/发丝）
-                missing_hairs = hairs_to_deduct - scissor_hairs
-                cash_deduction = round(missing_hairs * 0.01, 2)
-                actual_refund = max(0, float(refund_amount) - cash_deduction)
-
-            result.update({
-                'charge_amount': float(order.amount),
-                'charge_hairs': order.scissor_hairs + order.comb_hairs,
-                'refund_amount_requested': float(refund_amount),
-                'hairs_to_deduct': hairs_to_deduct,
-                'total_hairs': total_hairs,
-                'scissor_hairs': scissor_hairs,
-                'comb_hairs': user.comb_hairs or 0,
-                'hairs_sufficient': scissor_hairs >= hairs_to_deduct,
-                'missing_hairs': max(0, hairs_to_deduct - scissor_hairs),
-                'cash_deduction': cash_deduction,
-                'actual_refund': actual_refund
-            })
-            
-        elif refund_type == 'membership':
-            # 会员退款计算
-            if user.member_level != 'vip' or not user.member_expire_at:
-                return jsonify({'error': '当前非会员状态'}), 400
-            
-            if user.member_expire_at < datetime.now():
-                return jsonify({'error': '会员已过期'}), 400
-            
-            # 计算剩余天数和退款金额
-            remaining_days = (user.member_expire_at - datetime.now()).days
-            calculated_refund = int(99 * remaining_days / 365 * 100) / 100
-            
-            # 会员退款固定扣回 1000 发丝
-            hairs_to_deduct = 1000
-            cash_deduction = 0.0
-            actual_refund = calculated_refund
-            
-            if total_hairs >= hairs_to_deduct:
-                deduct_scissor = user.scissor_hairs or 0
-                deduct_comb = user.comb_hairs or 0
-            else:
-                deduct_scissor = user.scissor_hairs or 0
-                deduct_comb = user.comb_hairs or 0
-                missing_hairs = hairs_to_deduct - total_hairs
-                cash_deduction = round(missing_hairs * 0.01, 2)
-                actual_refund = max(0, calculated_refund - cash_deduction)
-            
-            result.update({
-                'member_price': 99,
-                'remaining_days': remaining_days,
-                'refund_amount_requested': calculated_refund,
-                'hairs_to_deduct': hairs_to_deduct,
-                'total_hairs': total_hairs,
-                'scissor_hairs': user.scissor_hairs or 0,
-                'comb_hairs': user.comb_hairs or 0,
-                'hairs_sufficient': total_hairs >= hairs_to_deduct,
-                'missing_hairs': max(0, hairs_to_deduct - total_hairs),
-                'cash_deduction': cash_deduction,
-                'actual_refund': actual_refund
-            })
-        
-        # 如果客户查看了清单，通知管理员
-        if notify_admin:
-            try:
-                from refund_notifier import RefundNotifier
-                notifier = RefundNotifier()
-                notifier.send_calculation_preview_notification(user, result)
-            except Exception as e:
-                print(f"⚠️ 发送核算清单通知失败: {e}")
-        
         return jsonify({'success': True, 'calculation': result})
-    
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -3335,115 +3528,68 @@ def calculate_refund():
 @api_bp.route('/refund/apply', methods=['POST'])
 @login_required
 def apply_refund():
-    """提交退款申请"""
+    """提交退款申请（REFUND_FIX_V1：refund_enabled 校验、订单绑定、
+    会员金额服务端 calculate 回填、虚拟支付转人工）"""
     try:
         from refund_service import RefundService
-
-        data = request.get_json()
+        user = g.current_user
+        if not getattr(user, 'refund_enabled', False):
+            return jsonify({'error': '退款申请权限未开通，请联系客服'}), 403
+        data = request.get_json(silent=True) or {}
         refund_type = data.get('refund_type')
-        refund_amount = data.get('refund_amount')
         reason = data.get('reason')
         applicant_name = data.get('applicant_name')
         applicant_phone = data.get('applicant_phone')
         suggestions = data.get('suggestions')
 
-        if not refund_type or refund_type not in ('recharge', 'membership'):
+        if refund_type not in ('recharge', 'membership'):
             return jsonify({'error': '退款类型不合法'}), 400
-
-        if not refund_amount or float(refund_amount) <= 0:
+        try:
+            refund_amount = float(data['refund_amount']) if data.get('refund_amount') not in (None, '') else None
+        except (TypeError, ValueError):
             return jsonify({'error': '退款金额不合法'}), 400
-
+        if refund_type == 'recharge' and (not refund_amount or refund_amount <= 0):
+            return jsonify({'error': '退款金额不合法'}), 400
+        if refund_type == 'recharge' and not data.get('order_id'):
+            return jsonify({'error': '请选择要退款的充值记录'}), 400
         if not reason or not reason.strip():
             return jsonify({'error': '请填写退款原因'}), 400
-
         if not applicant_name or not applicant_name.strip():
             return jsonify({'error': '请填写姓名'}), 400
-
         if not applicant_phone or not re.match(r'^1\d{10}$', applicant_phone):
             return jsonify({'error': '请填写正确的手机号'}), 400
 
-        user = g.current_user
-        refund_service = RefundService()
-        result = refund_service.create_application(
+        result = RefundService().create_application(
             user=user,
             refund_type=refund_type,
-            refund_amount=float(refund_amount),
+            refund_amount=refund_amount,
             reason=reason.strip(),
             applicant_name=applicant_name.strip(),
             applicant_phone=applicant_phone.strip(),
-            suggestions=suggestions.strip() if suggestions else None
+            suggestions=suggestions.strip() if suggestions else None,
+            order_id=data.get('order_id'),
         )
-
         if result['success']:
-            return jsonify({
-                'success': True,
-                'application_id': result['application_id']
-            })
-        else:
-            return jsonify({'error': result['error']}), 400
-
+            return jsonify(result)
+        return jsonify({'error': result['error']}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 
 @api_bp.route('/refund/approve', methods=['GET'])
 def approve_refund():
-    """管理员审批退款申请（通过企业微信链接访问）"""
-    try:
-        from refund_service import RefundService
-
-        token = request.args.get('token')
-        action = request.args.get('action')
-        rejection_reason = request.args.get('reason', '')
-
-        if not token or not action:
-            return jsonify({'error': '参数不完整'}), 400
-
-        if action not in ('approve', 'reject'):
-            return jsonify({'error': '操作类型不合法'}), 400
-
-        # 验证 token
-        application_id, error = RefundService.verify_approval_token(token)
-        if error:
-            return jsonify({'error': error}), 400
-
-        # 执行审批（admin_user_id=0 表示系统管理员）
-        refund_service = RefundService()
-        result = refund_service.approve_application(
-            application_id=application_id,
-            admin_user_id=0,
-            rejection_reason=rejection_reason if action == 'reject' else None
-        )
-
-        if result['success']:
-            status_text = "同意" if result['status'] == 'approved' else "拒绝"
-            return f"""
-            <!DOCTYPE html>
-            <html>
-            <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>退款审批结果</title>
-            <style>
-                body {{ font-family: -apple-system, sans-serif; padding: 40px 20px; text-align: center; background: #f5f5f5; }}
-                .card {{ background: white; border-radius: 12px; padding: 30px; max-width: 400px; margin: 0 auto; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }}
-                .icon {{ font-size: 48px; margin-bottom: 16px; }}
-                h2 {{ margin: 0 0 8px; color: #333; }}
-                p {{ color: #666; margin: 0; }}
-            </style>
-            </head>
-            <body>
-                <div class="card">
-                    <div class="icon">{'✅' if result['status'] == 'approved' else '❌'}</div>
-                    <h2>审批{status_text}</h2>
-                    <p>退款申请已{status_text}处理</p>
-                </div>
-            </body>
-            </html>
-            """
-        else:
-            return jsonify({'error': result['error']}), 400
-
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    """旧企业微信 GET 审批链接已停用（REFUND_FIX_V1：防预取/误点/无登录执行，
+    一律不再执行退款，请到小程序管理员页审批）"""
+    import logging
+    logging.getLogger('refund').warning('[REFUND_FIX_V1] 旧 GET 审批链接被访问，已拒绝执行')
+    return """<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>退款审批</title></head>
+<body style="font-family:-apple-system,sans-serif;padding:40px 20px;text-align:center">
+<h2>审批链接已停用</h2>
+<p>为安全起见，退款审批不再通过链接执行。<br>请打开小程序管理员页「退款管理-申请记录」进行审批。</p>
+</body></html>""", 410
 
 
 @api_bp.route('/refund/status/<int:application_id>', methods=['GET'])
@@ -4406,14 +4552,12 @@ def get_latest_sketch():
 
         hair_service = HairService()
         cost = hair_service.calculate_cost(user, 'drawing_video')
-        creative_cost = hair_service.calculate_cost(user, 'drawing_video_creative')
 
         return jsonify({
             'success': True,
             'sketch_url': sketch_url,
             'style': style,
             'cost': cost,
-            'creative_cost': creative_cost,
             'record_id': record.id if hasattr(record, 'id') else None
         })
 
@@ -4438,13 +4582,32 @@ def generate_drawing_video():
 
         print(f"📹 视频生成 - 收到请求: style={style}, mode={mode}, regenerate_sketch={regenerate_sketch}, sketch_url={data.get('sketch_url', 'N/A')}")
 
-        service_type = 'drawing_video_creative' if mode == 'creative' else 'drawing_video'
+        # OLD_COPY_FIX_V1: 旧 AI 创意视频（mode='creative'）已下线，明确拒绝，
+        # 不扣费。短剧主角走独立接口，其 drawing_video_creative 计价类型不受影响。
+        if mode == 'creative':
+            return jsonify({
+                'success': False,
+                'error': '该生成方式已下线，请使用手绘视频或短剧主角',
+                'code': 'CREATIVE_MODE_REMOVED',
+            }), 400
+
+        service_type = 'drawing_video'
 
         hair_service = HairService()
         cost = hair_service.calculate_cost(user, service_type)
         combined_cost = hair_service.calculate_cost(user, 'combined')
 
-        total_cost = cost + combined_cost
+        # PROMISE_FIX_V1: 综合费（迁移+素描 88/46）只在本次重新生成素描时
+        # 收取。首页流程进来时综合费已在迁移+素描一步扣过，这里再收就是
+        # 重复扣（实扣376/192，标签288/146）。首次生成只收视频费200/100，
+        # 全流程合计 88+200=288（会员46+100=146），与标签一致；
+        # 重新生成素描时收 88+200=288，与重新生成确认价一致。
+        charge_combined = bool(regenerate_sketch)
+        total_cost = cost + (combined_cost if charge_combined else 0)
+        print(f"PROMISE_FIX_V1 手绘视频计价: mode={mode}, "
+              f"regenerate_sketch={regenerate_sketch}, video_cost={cost}, "
+              f"combined_cost={combined_cost if charge_combined else 0}, "
+              f"total_cost={total_cost}")
 
         if not user.has_enough_hairs(total_cost):
             return jsonify({
@@ -4642,16 +4805,9 @@ def generate_drawing_video():
                         f.write(resp.content)
                 print(f"📹 视频生成 - 远程文件已下载: {local_image}")
 
-            if mode == 'creative':
-                from app import upload_to_oss
-                sketch_public_url = upload_to_oss(local_image)
-                from dashscope_video_generator import DashScopeVideoGenerator
-                generator = DashScopeVideoGenerator()
-                video_path = generator.generate(sketch_public_url, style=style)
-            else:
-                from drawing_video_generator import DrawingVideoGenerator
-                generator = DrawingVideoGenerator()
-                video_path = generator.generate_video(local_image, style=style)
+            from drawing_video_generator import DrawingVideoGenerator
+            generator = DrawingVideoGenerator()
+            video_path = generator.generate_video(local_image, style=style)
 
             from app import upload_to_oss
             video_url = upload_to_oss(video_path)
@@ -4659,28 +4815,41 @@ def generate_drawing_video():
             import uuid
             task_id = str(uuid.uuid4())
 
-            consume_result = hair_service.consume_hairs(
-                user, service_type, task_id=task_id,
-                result_url=video_url, sketch_url=sketch_url
-            )
+            # PROMISE_FIX_V1: 只有本次重新生成了素描才扣 combined 费用，
+            # 首次生成素描已在首页综合处理时扣过，不重复扣。
+            # 扣费时点在视频生成成功之后，生成失败不扣费。
+            # CHARGE_ATOMIC_V1: 视频费+综合费一笔原子扣总价（288/146 口径不变），
+            # 保留两条独立消费记录及 combined 的历史/佣金口径；整笔失败全回滚，
+            # 不再出现第一笔已扣、第二笔失败不退。扣费失败不带 video_url 交付。
+            charges = [{
+                'service_type': service_type,
+                'task_id': task_id,
+                'kwargs': {'result_url': video_url, 'sketch_url': sketch_url},
+            }]
+            if charge_combined:
+                charges.append({
+                    'service_type': 'combined',
+                    'task_id': str(uuid.uuid4()),
+                    'kwargs': {
+                        'result_url': original_result_url or sketch_url,
+                        'sketch_url': sketch_url,
+                    },
+                })
+            consume_result = hair_service.consume_hairs_bundle(user, charges)
 
             if not consume_result['success']:
+                print(f"CHARGE_ATOMIC_V1 手绘视频扣费失败不交付: user_id={user.id}, "
+                      f"total_cost={total_cost}, error={consume_result.get('error')}")
                 return jsonify(consume_result), 400
 
-            # 扣除 combined 费用（素描生成部分）
-            combined_task_id = str(uuid.uuid4())
-            combined_result = hair_service.consume_hairs(
-                user, 'combined', task_id=combined_task_id,
-                result_url=original_result_url or sketch_url, sketch_url=sketch_url
-            )
-            if not combined_result['success']:
-                return jsonify(combined_result), 400
-            consume_result['remaining_total'] = combined_result['remaining_total']
+            print(f"CHARGE_ATOMIC_V1 手绘视频原子扣费成功: user_id={user.id}, "
+                  f"total_cost={consume_result['hairs_consumed']}, "
+                  f"remaining_total={consume_result.get('remaining_total')}")
 
             resp_data = {
                 'success': True,
                 'video_url': video_url,
-                'cost': total_cost,
+                'cost': consume_result['hairs_consumed'],
                 'remaining_hairs': consume_result['remaining_total'],
                 'mode': mode
             }

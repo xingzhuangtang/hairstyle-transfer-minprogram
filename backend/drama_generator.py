@@ -96,6 +96,12 @@ SKETCH_DRAMA_TEMPLATES = {
 # 兼容别名
 SKETCH_DRAMA_TEMPLATES["watercolor"] = SKETCH_DRAMA_TEMPLATES["vivid"]
 
+# 发型立体展示 HAIR_SHOWCASE_V1：提取发型（无面容）给发型师研究，style='hair_showcase'
+SKETCH_DRAMA_TEMPLATES["hair_showcase"] = {
+    "name": "发型立体展示",
+    "prompt": "图1是提取出的发型（只有发型、没有面容）。请把图1发型完整呈现在一个无面容的专业发型展示模特头/假发支架上，严格锁定发型的形状、长度、颜色、层次、卷度和发尾走向完全不变，不变形、不增减发量。纯色影棚背景，均匀柔和的专业布光。镜头围绕发型做360度缓慢水平旋转展示，同时轻微上下俯仰，从正面、侧面、背面、顶部多角度清晰展示发型轮廓、层次结构和发尾细节，方便发型师研究。6秒竖屏，画面稳定流畅。不要出现真人面孔、不要人物、不要台词、不要文字水印，可带轻柔背景音乐。",
+}
+
 
 class DramaNotConfigured(Exception):
     """保留兼容：节点已写死，正常不会触发"""

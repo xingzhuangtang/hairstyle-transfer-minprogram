@@ -17,7 +17,7 @@ Page({
     // i18n
     tBalanceScissorHairs: '剪刀发丝',
     tBalanceCombHairs: '梳子发丝',
-    tBalanceTotal: '总计',
+    tBalanceTotal: '总发丝',
     tBalanceSelectAmount: '选择充值金额',
     tBalanceRecommended: '推荐',
     tBalancePayNow: '立即支付',

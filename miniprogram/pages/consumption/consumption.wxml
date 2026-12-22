@@ -51,7 +51,7 @@
           </view>
         </view>
         <view class="record-right">
-          <text class="record-amount">-{{item.hairs_consumed}}</text>
+          <text class="record-amount">-{{item.hairs_consumed}}发丝</text>
           <text class="record-status {{item.status === 'success' ? 'status-success' : 'status-failed'}}">{{item.status_text}}</text>
         </view>
       </view>

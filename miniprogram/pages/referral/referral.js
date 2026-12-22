@@ -1,6 +1,7 @@
 // pages/referral/referral.js
 const { post, get } = require('../../utils/request.js')
 const { onLocaleChange } = require('../../utils/i18n.js')
+const { buildSharePath, buildShareQuery, cacheOwnReferralCode, ensureOwnReferralCode, enableShareMenu, getShareTitle } = require('../../utils/share.js')
 
 const app = getApp()
 
@@ -28,7 +29,7 @@ Page({
     // i18n - WXML UI
     tReferralTitle: '我的惊喜',
     tCommonCancel: '取消',
-    tReferralTipText: '甩出二维码，朋友注册账户成功，24小时以后，每使用两次素描效果功能，就能封顶99次迎娶人民币回家！',
+    tReferralTipText: '甩出二维码，朋友注册账户成功，24小时以后，每使用2次素描/综合效果得0.03元佣金，封顶99次，满10元解锁，迎娶人民币回家！',
     tReferralQrcodeCardTitle: '营销二维码',
     tReferralLoadQrcodeHint: '点击加载推广二维码',
     tReferralSaveQrcode: '保存二维码',
@@ -46,7 +47,7 @@ Page({
     tReferralWithdrawDesc: '提现到微信零钱',
     tReferralCommissionDetail: '佣金明细',
     tReferralEmptyCommission: '暂无佣金记录',
-    tReferralEmptyCommissionHint: '朋友使用素描效果后将在此显示佣金明细',
+    tReferralEmptyCommissionHint: '朋友每使用2次素描/综合效果得0.03元佣金（封顶99次，满10元解锁），明细将在此显示',
     tReferralConsumeModalTitle: '购买发丝',
     tReferralConsumeAmountLabel: '消费金额（元）',
     tReferralConsumePlaceholder: '请输入金额',
@@ -88,6 +89,8 @@ Page({
   },
 
   onLoad() {
+    enableShareMenu()
+    ensureOwnReferralCode()
     this._loadI18n()
     this._setupLocaleListener()
     app.setNavTitle(this, 'referral.title')
@@ -231,6 +234,8 @@ Page({
           referralCode: res.referral_code,
           shareText: res.share_text
         })
+        // SHARE_ATTR_V1 缓存推广码供各页分享 path 带 ref
+        if (res.referral_code) cacheOwnReferralCode(res.referral_code)
         this._downloadQrcodeToLocal()
       } else {
         wx.showToast({ title: res.error || this.data.tReferralLoadFail, icon: 'none' })
@@ -444,10 +449,20 @@ Page({
 
   stopPropagation() {},
 
+  // SHARE_ATTR_V1 推广页分享带 ref（优先本页已拿到的码）；拿不到码照常分享
   onShareAppMessage() {
+    if (this.data.referralCode) cacheOwnReferralCode(this.data.referralCode)
     return {
-      title: this.data.tReferralShareTitle,
-      path: `/pages/index/index`
+      title: getShareTitle(app),
+      path: buildSharePath('/pages/index/index')
+    }
+  },
+
+  onShareTimeline() {
+    if (this.data.referralCode) cacheOwnReferralCode(this.data.referralCode)
+    return {
+      title: getShareTitle(app),
+      query: buildShareQuery()
     }
   }
 })

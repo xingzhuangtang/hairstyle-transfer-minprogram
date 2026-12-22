@@ -51,8 +51,7 @@ class RefundNotifier:
         try:
             access_token = self._get_access_token()
 
-            # 构建审批 URL
-            approval_url = f"{self.base_url}/api/refund/approve?token={approval_token}"
+            # REFUND_FIX_V1: 不再发可执行审批链接，管理员到小程序管理员页审批
 
             # 构建消息内容
             refund_type_text = "充值退款" if application.refund_type == 'recharge' else "会员退款"
@@ -80,23 +79,7 @@ class RefundNotifier:
                         "title": "退款申请待审批",
                         "desc": f"{application.applicant_name} 申请{refund_type_text} ¥{application.refund_amount}"
                     },
-                    "sub_title_text": description,
-                    "jump_list": [
-                        {
-                            "type": 1,
-                            "url": f"{approval_url}&action=approve",
-                            "title": "同意退款"
-                        },
-                        {
-                            "type": 1,
-                            "url": f"{approval_url}&action=reject",
-                            "title": "拒绝退款"
-                        }
-                    ],
-                    "card_action": {
-                        "type": 1,
-                        "url": f"{approval_url}&action=approve"
-                    }
+                    "sub_title_text": description + "\n\n请到小程序管理员页（退款管理-申请记录）审批，勿点旧链接。",
                 }
             }
 
@@ -217,7 +200,7 @@ class RefundNotifier:
         """
         try:
             access_token = self._get_access_token()
-            approval_url = f"{self.base_url}/api/refund/approve?token={approval_token}"
+            # REFUND_FIX_V1: 不再发可执行审批链接
             
             refund_type_text = "充值退款" if application.refund_type == 'recharge' else "会员退款"
             summary = application.consumption_summary or {}
@@ -263,23 +246,7 @@ class RefundNotifier:
                         "title": "退款申请待审批",
                         "desc": f"{application.applicant_name} 申请{refund_type_text} ¥{application.refund_amount}"
                     },
-                    "sub_title_text": description,
-                    "jump_list": [
-                        {
-                            "type": 1,
-                            "url": f"{approval_url}&action=approve",
-                            "title": "同意退款"
-                        },
-                        {
-                            "type": 1,
-                            "url": f"{approval_url}&action=reject",
-                            "title": "拒绝退款"
-                        }
-                    ],
-                    "card_action": {
-                        "type": 1,
-                        "url": f"{approval_url}&action=approve"
-                    }
+                    "sub_title_text": description + "\n\n请到小程序管理员页（退款管理-申请记录）审批，勿点旧链接。",
                 }
             }
             

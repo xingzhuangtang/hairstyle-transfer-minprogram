@@ -118,10 +118,13 @@ ALIPAY_PUBLIC_KEY=
 
 ## Pricing Rules (from `config.py`)
 
-**Virtual Currency:** 10 hair credits ≈ 1 CNY
+**Virtual Currency:** 100 hair credits = 1 CNY; recharge tiers 10 / 20 / 50 / 100 CNY. Guest bonus 176 + registration bonus 264 (5 free uses total, no renewal, no auto top-up on insufficient balance). Membership 99 CNY/year, includes 1000 comb credits and member pricing. History retained 45 days.
 
-**Operation Costs (normal/premium):**
-- Hair segmentation: 4 / 2 credits
-- Face merge: 4 / 2 credits
-- Sketch conversion: 84 / 42 credits
-- Combined (transfer + sketch): 88 / 46 credits
+**Operation Costs (normal/member):**
+- Hair segmentation (提取): 20 / 10 credits
+- Hairstyle transfer / face merge (迁移): 40 / 20 credits
+- Sketch conversion (素描): 88 / 46 credits
+- Combined (综合): 88 / 46 credits
+- One-sentence hairstyle (一句话): 88 / 46 credits
+- Hand-drawn video (手绘视频): 288 / 146 credits
+- Short drama / 3D hairstyle showcase (短剧/立体展示): 800 / 600 credits

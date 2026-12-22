@@ -1,7 +1,8 @@
 // pages/profile/profile.js
-import { getUser, isPremium, logout, refreshUserInfo, isDeveloperAccount, toggleVip, getDeveloperModeInstructions } from '../../utils/auth.js'
+import { getUser, isPremium, logout, refreshUserInfo, isDeveloperAccount } from '../../utils/auth.js'
 import { checkPremium, requireLogin } from '../../utils/auth.js'
 import { API_BASE_URL } from '../../utils/constants.js'
+import { post } from '../../utils/request.js'
 import { getUnreadCount } from '../../api/chat.js'
 import { onLocaleChange } from '../../utils/i18n.js'
 
@@ -12,11 +13,15 @@ Page({
     userInfo: {},
     isPremium: false,
     isDeveloper: false,
+    isExperiment: false,
+    experimentLoading: false,
+    experimentCustomBalance: '',
+    experimentScissor: '',
+    experimentComb: '',
     memberLevelName: '普通用户',
     totalHairs: 0,
     daysRemaining: 0,
     hoursRemaining: 0,
-    toggleLoading: false,
     resetLoading: false,
     chatUnreadCount: 0,
     refundEnabled: false,
@@ -43,30 +48,15 @@ Page({
     tProfileRefundApply: '退款申请',
     tProfileDeviceManage: '设备管理',
     tProfileAboutUs: '关于我们',
-    tProfileDeveloperMode: '开发者模式',
-    tProfileDevStatus: '当前状态：',
-    tProfileDevOn: '已开启',
-    tProfileDevMethod: '激活方式：',
-    tProfileDevInstructions: '联系管理员配置',
-    tProfileViewDevMode: '查看开发者模式说明',
-    tProfileTestTools: '测试工具',
-    tProfileCurrentAccount: '当前账号：',
-    tProfileUserType: '用户类型：',
     tProfileRegistered: '普通用户',
     tProfileClearData: '清除数据，重新测试（模拟新客户）',
-    tProfileDeveloperTools: '开发者工具',
-    tProfileCurrentVipStatus: '当前会员状态：',
     tProfileVipMember: 'VIP 会员',
     tProfileNormalUser: '普通用户',
-    tProfileExpireTime: '到期时间：',
-    tProfilePermanent: '永久',
-    tProfileSwitchToNormal: '切换为普通用户',
-    tProfileSwitchToVip: '切换为 VIP 会员',
     tMessageAdminTitle: '留言管理',
     tProfileCustomerAdmin: '客户档案',
     tProfileRefundAdmin: '退款权限',
     tProfileMonitor: '系统监控',
-    tIndexTotal: '总计',
+    tIndexTotal: '总发丝',
     tCommonUnknown: '未知',
     tCommonSettings: '设置',
     tCommonLogout: '退出登录',
@@ -79,7 +69,17 @@ Page({
     tProfileConfirmClearBtn: '确定清除',
     tProfileDataCleared: '数据已清除，重新登录中...',
     tProfileClearFail: '清除失败',
-    tProfileSwitchSuccess: '切换成功'
+    tProfileSwitchSuccess: '切换成功',
+    // DEACTIVATE_FIX_V1 注销账号（中文兜底，i18n 加载后覆盖）
+    deactivateLoading: false,
+    tProfileDeactivateAccount: '注销账号',
+    tProfileDeactivateTitle: '注销账号？',
+    tProfileDeactivateContent: '注销后，剩余发丝和存钱罐将作废，会员立即失效，历史记录无法恢复，同一微信无法重新登录恢复原账号。确定继续吗？',
+    tProfileDeactivateConfirmTitle: '再次确认注销',
+    tProfileDeactivateConfirmContent: '这是最后一步，注销后不可撤销。确定注销账号吗？',
+    tProfileDeactivateConfirmBtn: '确认注销',
+    tProfileDeactivateSuccess: '账号已注销',
+    tProfileDeactivateFail: '注销失败'
   },
 
   onLoad() {
@@ -146,25 +146,10 @@ Page({
       tProfileRefundApply: t('profile.refundApply'),
       tProfileDeviceManage: t('profile.deviceManage'),
       tProfileAboutUs: t('profile.aboutUs'),
-      tProfileDeveloperMode: t('profile.developerMode'),
-      tProfileDevStatus: t('profile.devStatus'),
-      tProfileDevOn: t('profile.devOn'),
-      tProfileDevMethod: t('profile.devMethod'),
-      tProfileDevInstructions: t('profile.devInstructions'),
-      tProfileViewDevMode: t('profile.viewDevMode'),
-      tProfileTestTools: t('profile.testTools'),
-      tProfileCurrentAccount: t('profile.currentAccount'),
-      tProfileUserType: t('profile.userType'),
       tProfileRegistered: t('profile.registered'),
       tProfileClearData: t('profile.clearData'),
-      tProfileDeveloperTools: t('profile.developerTools'),
-      tProfileCurrentVipStatus: t('profile.currentVipStatus'),
       tProfileVipMember: t('profile.vipMember'),
       tProfileNormalUser: t('profile.registered'),
-      tProfileExpireTime: t('profile.expireTime'),
-      tProfilePermanent: t('profile.permanent'),
-      tProfileSwitchToNormal: t('profile.switchToNormal'),
-      tProfileSwitchToVip: t('profile.switchToVip'),
       tMessageAdminTitle: t('messageAdmin.title'),
       tProfileCustomerAdmin: t('customerAdmin.title'),
       tProfileRefundAdmin: t('refundAdmin.title'),
@@ -184,7 +169,16 @@ Page({
       tProfileConfirmClearBtn: t('profile.confirmClearBtn'),
       tProfileDataCleared: t('profile.dataCleared'),
       tProfileClearFail: t('profile.clearFail'),
-      tProfileSwitchSuccess: t('profile.switchSuccess')
+      tProfileSwitchSuccess: t('profile.switchSuccess'),
+      // DEACTIVATE_FIX_V1 无 key 时回退中文兜底（t 缺 key 返回 key 本身）
+      tProfileDeactivateAccount: t('profile.deactivateAccount') === 'profile.deactivateAccount' ? '注销账号' : t('profile.deactivateAccount'),
+      tProfileDeactivateTitle: t('profile.deactivateTitle') === 'profile.deactivateTitle' ? '注销账号？' : t('profile.deactivateTitle'),
+      tProfileDeactivateContent: t('profile.deactivateContent') === 'profile.deactivateContent' ? this.data.tProfileDeactivateContent : t('profile.deactivateContent'),
+      tProfileDeactivateConfirmTitle: t('profile.deactivateConfirmTitle') === 'profile.deactivateConfirmTitle' ? '再次确认注销' : t('profile.deactivateConfirmTitle'),
+      tProfileDeactivateConfirmContent: t('profile.deactivateConfirmContent') === 'profile.deactivateConfirmContent' ? '这是最后一步，注销后不可撤销。确定注销账号吗？' : t('profile.deactivateConfirmContent'),
+      tProfileDeactivateConfirmBtn: t('profile.deactivateConfirmBtn') === 'profile.deactivateConfirmBtn' ? '确认注销' : t('profile.deactivateConfirmBtn'),
+      tProfileDeactivateSuccess: t('profile.deactivateSuccess') === 'profile.deactivateSuccess' ? '账号已注销' : t('profile.deactivateSuccess'),
+      tProfileDeactivateFail: t('profile.deactivateFail') === 'profile.deactivateFail' ? '注销失败' : t('profile.deactivateFail')
     })
   },
 
@@ -199,6 +193,7 @@ Page({
         const userInfo = res.user
         const isPremium = userInfo.member_level === 'vip'
         const isDeveloper = isDeveloperAccount()
+        const isExperiment = userInfo.is_experiment === true  // EXPERIMENT_V1 后端下发，不写死ID
         const totalHairs = (userInfo.scissor_hairs || 0) + (userInfo.comb_hairs || 0)
 
         // 计算剩余天数和小时数
@@ -216,6 +211,7 @@ Page({
           userInfo: userInfo,
           isPremium: isPremium,
           isDeveloper: isDeveloper,
+          isExperiment: isExperiment,
           memberLevelName: userInfo.member_level === 'vip' ? getApp().t('member.companionVip') : this.data.tProfileNormalUser,
           totalHairs: totalHairs,
           daysRemaining: daysRemaining > 0 ? daysRemaining : 0,
@@ -231,6 +227,7 @@ Page({
           userInfo: {},
           isPremium: false,
           isDeveloper: false,
+          isExperiment: false,
           memberLevelName: this.data.tCommonGuest,
           totalHairs: 0,
           daysRemaining: 0,
@@ -245,6 +242,7 @@ Page({
         userInfo: {},
         isPremium: false,
         isDeveloper: false,
+        isExperiment: false,
         memberLevelName: this.data.tCommonGuest,
         totalHairs: 0,
         daysRemaining: 0,
@@ -302,16 +300,6 @@ Page({
     this._loadI18n()
   },
 
-  /**
-   * 查看开发者模式说明
-   */
-  onViewDeveloperMode() {
-    wx.showModal({
-      title: getApp().t('profile.developerMode'),
-      content: getDeveloperModeInstructions(),
-      showCancel: false
-    })
-  },
 
   /**
    * 跳转到登录页
@@ -525,6 +513,75 @@ Page({
   },
 
   /**
+   * DEACTIVATE_FIX_V1 注销账号：双重确认（开发者/实验账号入口不显示，后端亦拒绝）
+   */
+  handleDeactivate() {
+    if (this.data.deactivateLoading || this.data.isDeveloper || this.data.isExperiment) return
+    wx.showModal({
+      title: this.data.tProfileDeactivateTitle,
+      content: this.data.tProfileDeactivateContent,
+      confirmText: this.data.tCommonConfirm,
+      cancelText: this.data.tCommonCancel,
+      confirmColor: '#e64340',
+      success: (res) => {
+        if (!res.confirm) return
+        wx.showModal({
+          title: this.data.tProfileDeactivateConfirmTitle,
+          content: this.data.tProfileDeactivateConfirmContent,
+          confirmText: this.data.tProfileDeactivateConfirmBtn,
+          cancelText: this.data.tCommonCancel,
+          confirmColor: '#e64340',
+          success: (res2) => {
+            if (res2.confirm) this.doDeactivate()
+          }
+        })
+      }
+    })
+  },
+
+  async doDeactivate() {
+    if (this.data.deactivateLoading) return
+    this.setData({ deactivateLoading: true })
+    try {
+      const res = await post('/api/account/confirm-deactivate', {})
+      if (res && res.success === false) {
+        throw { error: res.error || this.data.tProfileDeactivateFail }
+      }
+      console.log('DEACTIVATE_FIX_V1 注销成功，清理本地状态')
+      this._clearAfterDeactivate()
+      wx.showToast({ title: this.data.tProfileDeactivateSuccess, icon: 'success', duration: 1500 })
+      // 落登录页：该页不自动游客登录，不会立刻被后端 403 拦截刷屏
+      setTimeout(() => wx.reLaunch({ url: '/pages/login/login' }), 1200)
+    } catch (e) {
+      if (e && e.code === 'ACCOUNT_DEACTIVATED') {
+        // 已注销：request.js 已清认证并弹一次提示，这里只清理落登录页
+        console.log('DEACTIVATE_FIX_V1 账号已注销，落登录页')
+        this._clearAfterDeactivate()
+        setTimeout(() => wx.reLaunch({ url: '/pages/login/login' }), 2000)
+      } else {
+        wx.showToast({ title: (e && e.error) || this.data.tProfileDeactivateFail, icon: 'none', duration: 3000 })
+      }
+    } finally {
+      this.setData({ deactivateLoading: false })
+    }
+  },
+
+  _clearAfterDeactivate() {
+    wx.removeStorageSync('token')
+    wx.removeStorageSync('user_info')
+    wx.removeStorageSync('userInfo')
+    wx.removeStorageSync('pending_orders')
+    const app = getApp()
+    if (app && app.globalData) {
+      app.globalData.token = null
+      app.globalData.userInfo = null
+      app.globalData.isPremium = false
+      app.globalData.accountDeactivated = true
+    }
+    this.setData({ userInfo: {}, isPremium: false, totalHairs: 0 })
+  },
+
+  /**
    * 清除数据重新测试（模拟新客户）
    */
   onResetForTest() {
@@ -616,40 +673,85 @@ Page({
   },
 
   /**
-   * 切换 VIP 状态（开发者功能）
+   * EXPERIMENT_V1 实验面板：设总余额（梳子卡槽，剪刀清零）
    */
-  async onToggleVip() {
-    if (this.data.toggleLoading) {
+  async onExperimentBalance(e) {
+    const total = Number(e.currentTarget.dataset.total)
+    await this._experimentCall('/api/experiment/reset-balance', { comb_hairs: total, scissor_hairs: 0 }, '余额已设为 ' + total)
+  },
+
+  onExperimentCustomInput(e) {
+    this.setData({ experimentCustomBalance: e.detail.value })
+  },
+
+  async onExperimentCustomBalance() {
+    const raw = String(this.data.experimentCustomBalance || '').trim()
+    if (!/^\d+$/.test(raw)) {
+      wx.showToast({ title: '请输入0-1000000整数', icon: 'none' })
       return
     }
+    const total = Number(raw)
+    if (total < 0 || total > 1000000) {
+      wx.showToast({ title: '请输入0-1000000整数', icon: 'none' })
+      return
+    }
+    await this._experimentCall('/api/experiment/reset-balance', { comb_hairs: total, scissor_hairs: 0 }, '余额已设为 ' + total)
+  },
 
-    this.setData({ toggleLoading: true })
+  onExperimentScissorInput(e) {
+    this.setData({ experimentScissor: e.detail.value })
+  },
 
+  onExperimentCombInput(e) {
+    this.setData({ experimentComb: e.detail.value })
+  },
+
+  // EXPERIMENT_V1 分别设剪刀/梳子卡槽
+  async onExperimentSlots() {
+    const scissorRaw = String(this.data.experimentScissor || '').trim()
+    const combRaw = String(this.data.experimentComb || '').trim()
+    const valid = (raw) => /^\d+$/.test(raw) && Number(raw) >= 0 && Number(raw) <= 1000000
+    if (!valid(scissorRaw) || !valid(combRaw)) {
+      wx.showToast({ title: '剪刀和梳子请输入0-1000000整数', icon: 'none' })
+      return
+    }
+    const scissor = Number(scissorRaw)
+    const comb = Number(combRaw)
+    await this._experimentCall('/api/experiment/reset-balance', { scissor_hairs: scissor, comb_hairs: comb }, '剪刀' + scissor + ' 梳子' + comb)
+  },
+
+  async onExperimentIdentity(e) {
+    const identity = e.currentTarget.dataset.identity
+    await this._experimentCall('/api/experiment/identity', { identity }, '身份已切换')
+  },
+
+  onExperimentRestore() {
+    wx.showModal({
+      title: '一键恢复',
+      content: '恢复到实验前状态（无快照时恢复默认：注册/普通/梳子264）？',
+      confirmText: '恢复',
+      success: (res) => {
+        if (res.confirm) this._experimentCall('/api/experiment/restore', {}, '已恢复')
+      }
+    })
+  },
+
+  async _experimentCall(url, data, okTitle) {
+    if (this.data.experimentLoading) return
+    this.setData({ experimentLoading: true })
     try {
-      const res = await toggleVip()
-
-      if (res.success) {
-        wx.showToast({
-          title: res.message || getApp().t('profile.switchSuccess'),
-          icon: 'success'
-        })
-
-        // 刷新用户信息
+      const res = await post(url, data)
+      if (res && res.success) {
+        wx.showToast({ title: okTitle, icon: 'success' })
         await this.loadUserInfo()
       } else {
-        wx.showToast({
-          title: res.error || getApp().t('profile.switchFail'),
-          icon: 'none'
-        })
+        wx.showToast({ title: (res && res.error) || '实验操作失败', icon: 'none' })
       }
     } catch (e) {
-      console.error('切换 VIP 状态失败:', e)
-      wx.showToast({
-        title: e.error || getApp().t('profile.switchFail'),
-        icon: 'none'
-      })
+      wx.showToast({ title: (e && e.error) || '实验操作失败（开关可能已关）', icon: 'none' })
+      await this.loadUserInfo()
     } finally {
-      this.setData({ toggleLoading: false })
+      this.setData({ experimentLoading: false })
     }
   }
 })

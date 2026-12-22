@@ -5,7 +5,9 @@ import { setRedirectUrl } from '../../utils/storage.js'
 import { PRICING, SERVICE_TYPES, MODEL_VERSIONS, MODEL_VERSION_NAMES, SKETCH_STYLES, API_BASE_URL } from '../../utils/constants.js'
 import { transferHair, extractHair, addSketch } from '../../api/hair.js'
 import { checkBalance } from '../../api/user.js'
+import { ensureBalance } from '../../utils/balanceCheck.js'
 import { getLocale, onLocaleChange } from '../../utils/i18n.js'
+import { buildSharePath, buildShareQuery, ensureOwnReferralCode, enableShareMenu, getShareTitle } from '../../utils/share.js'
 
 const app = getApp()
 
@@ -88,10 +90,10 @@ Page({
     resultTaskId: '',
 
     // i18n
-    tIndexComb: '梳子',
-    tIndexScissor: '剪刀',
-    tIndexTotal: '总计',
-    tIndexVipDiscount: '会员50%～80%折扣和特权',
+    tIndexComb: '梳子发丝',
+    tIndexScissor: '剪刀发丝',
+    tIndexTotal: '总发丝',
+    tIndexVipDiscount: '会员专享价',
     tIndexGuestTip: '游客体验中',
     tIndexLoginMore: '登录查看更多',
     tIndexMyAccount: '我的账号',
@@ -118,7 +120,7 @@ Page({
     tIndexTransferOnly: '仅迁移发型',
     tIndexGenerateHair: '生成发型',
     tIndexSketchOptimize: '素描优化',
-    tIndexMemberTip: '升级会员享受50%～80%折扣和特权',
+    tIndexMemberTip: '升级会员享会员专享价：提取10发丝、迁移20发丝、素描/综合/一句话46发丝、手绘146发丝、短剧/立体展示600发丝',
     tIndexUpgradeNow: '立即升级',
     tIndexSwitchToStep: '已切换到分步模式',
     tIndexSwitchToComprehensive: '已切换到综合模式',
@@ -137,10 +139,14 @@ Page({
   onLoad() {
     this._loadI18n()
     this._setupLocaleListener()
+    // SHARE_ATTR_V1 开启转发/朋友圈菜单并预取推广码，分享 path 带 ref
+    enableShareMenu()
+    ensureOwnReferralCode()
   },
 
   onShow() {
     this._loadI18n()
+    ensureOwnReferralCode()
 
     setTimeout(() => {
       this.initAccountInfo()
@@ -510,8 +516,7 @@ Page({
       return
     }
 
-    const cost = this.data.isPremium ? PRICING.vip.hairSegment : PRICING.normal.hairSegment
-    if (!await this.checkBalanceAndLogin(cost)) {
+    if (!await this.checkBalanceAndLogin(PRICING.normal.hairSegment, PRICING.vip.hairSegment, '发型提取')) {
       return
     }
 
@@ -530,8 +535,7 @@ Page({
       return
     }
 
-    const cost = this.data.isPremium ? PRICING.vip.faceMerge : PRICING.normal.faceMerge
-    if (!await this.checkBalanceAndLogin(cost)) {
+    if (!await this.checkBalanceAndLogin(PRICING.normal.faceMerge, PRICING.vip.faceMerge, '发型融合')) {
       return
     }
 
@@ -552,8 +556,7 @@ Page({
       return
     }
 
-    const cost = this.data.isPremium ? PRICING.vip.sketch : PRICING.normal.sketch
-    if (!await this.checkBalanceAndLogin(cost)) {
+    if (!await this.checkBalanceAndLogin(PRICING.normal.sketch, PRICING.vip.sketch, '素描优化')) {
       return
     }
 
@@ -646,8 +649,7 @@ Page({
       return
     }
 
-    const cost = this.data.allCost
-    if (!await this.checkBalanceAndLogin(cost)) {
+    if (!await this.checkBalanceAndLogin(PRICING.normal.combined, PRICING.vip.combined, '综合处理')) {
       return
     }
 
@@ -655,186 +657,13 @@ Page({
   },
 
   /**
-   * 检查余额
+   * 检查余额 BALANCE_POPUP_V1：统一弹窗，提交前刷新余额
+   * normalCost/vipCost 按身份定价，过期会员按普通价
    */
-  async checkBalance(cost) {
-    if (this.data.totalHairs < cost) {
-      // 获取用户信息，检查是否为游客
-      const userInfo = wx.getStorageSync('user_info')
-      const isGuest = userInfo && userInfo.user_type === 'guest'
-
-      if (isGuest) {
-        // 游客余额不足
-        return new Promise((resolve) => {
-          wx.showModal({
-            title: app.t('index.balanceNotEnough'),
-            content: app.t('index.guestBonus'),
-            confirmText: app.t('common.goToRegister'),
-            cancelText: app.t('common.later'),
-            success: (res) => {
-              if (res.confirm) {
-                wx.navigateTo({
-                  url: '/pages/login/login'
-                })
-              }
-              resolve(false)
-            },
-            fail: () => resolve(false)
-          })
-        })
-      } else {
-        // 普通用户/会员余额不足 - 双重提示
-        return new Promise((resolve) => {
-          // 第一个标签
-          wx.showModal({
-            title: app.t('index.balanceNotEnough'),
-            content: app.t('index.normalTip1'),
-            confirmText: app.t('common.goToRecharge'),
-            cancelText: app.t('common.cancel'),
-            success: (res1) => {
-              if (res1.confirm) {
-                wx.navigateTo({
-                  url: '/pages/balance/balance'
-                })
-                resolve(false)
-                return
-              }
-
-              // 用户点击"取消"后，弹出第二个标签（仅普通用户）
-              if (userInfo && userInfo.member_level === 'normal') {
-                wx.showModal({
-                  title: app.t('common.warmTip'),
-                  content: app.t('index.normalTip2'),
-                  showCancel: false,
-                  success: () => resolve(false),
-                  fail: () => resolve(false)
-                })
-              } else {
-                resolve(false)
-              }
-            },
-            fail: () => resolve(false)
-          })
-        })
-      }
-    }
-    return true
-  },
-
-  /**
-   * 检查余额并提示登录
-   * 如果余额不足或用户未登录，显示相应提示
-   */
-  async checkBalanceAndLogin(cost) {
-    // 1. 先检查余额是否足够（游客模式下余额足够时允许直接体验）
-    if (this.data.totalHairs >= cost) {
-      return true
-    }
-
-    // 2. 余额不足，检查是否已登录
-    if (!this.data.isLoggedIn) {
-      // 未登录且余额不足，提示登录
-      return new Promise((resolve) => {
-        wx.showModal({
-          title: app.t('common.tip'),
-          content: app.t('index.loginPrompt'),
-          confirmText: app.t('common.goToLogin'),
-          cancelText: app.t('common.notNow'),
-          success: (res) => {
-            if (res.confirm) {
-              setRedirectUrl('/pages/index/index')
-              wx.navigateTo({
-                url: '/pages/login/login'
-              })
-              resolve(false)
-            } else {
-              resolve(false)
-            }
-          },
-          fail: () => resolve(false)
-        })
-      })
-    }
-
-    // 3. 已登录但余额不足，根据用户类型显示不同提示
-    // 获取用户信息，检查是否为游客
-    const userInfo = wx.getStorageSync('user_info')
-    const isGuest = userInfo && userInfo.user_type === 'guest'
-
-    if (isGuest) {
-      // 游客余额不足，显示特殊提示
-      return new Promise((resolve) => {
-        wx.showModal({
-          title: app.t('index.balanceNotEnough'),
-          content: app.t('index.guestBonus'),
-          confirmText: app.t('common.goToRegister'),
-          cancelText: app.t('common.later'),
-          success: (res) => {
-            if (res.confirm) {
-              wx.navigateTo({
-                url: '/pages/login/login'
-              })
-            }
-            resolve(false)
-          },
-          fail: () => resolve(false)
-        })
-      })
-    }
-
-    // 普通用户/会员 - 双重提示
-    return new Promise((resolve) => {
-      // 检查是否达到年度上限
-      const annualLimitReached = userInfo && userInfo.registered_bonus_used_count >= 36
-
-      if (annualLimitReached) {
-        // 年度上限提示 - 第一个标签
-        wx.showModal({
-          title: app.t('common.tip'),
-          content: app.t('index.annualLimitTip'),
-          showCancel: false,
-          success: () => {
-            // 第二个标签（趣味提示）
-            wx.showModal({
-              title: app.t('common.warmTip'),
-              content: app.t('index.annualLimitJoke'),
-              showCancel: false,
-              success: () => resolve(false)
-            })
-          }
-        })
-      } else {
-        // 第一个标签
-        wx.showModal({
-          title: app.t('index.balanceNotEnough'),
-          content: app.t('index.normalTip1'),
-          confirmText: app.t('common.goToRecharge'),
-          cancelText: app.t('common.cancel'),
-          success: (res1) => {
-            if (res1.confirm) {
-              wx.navigateTo({
-                url: '/pages/balance/balance'
-              })
-              resolve(false)
-              return
-            }
-
-            // 普通用户双重提示 - 第二个标签
-            if (userInfo && userInfo.member_level === 'normal') {
-              wx.showModal({
-                title: app.t('common.warmTip'),
-                content: app.t('index.normalTip2'),
-                showCancel: false,
-                success: () => resolve(false)
-              })
-            } else {
-              resolve(false)
-            }
-          },
-          fail: () => resolve(false)
-        })
-      }
-    })
+  async checkBalanceAndLogin(normalCost, vipCost, serviceName) {
+    const ok = await ensureBalance({ normalCost, vipCost, serviceName: serviceName || '本次生成' })
+    if (ok) this.loadUserInfo && this.loadUserInfo()
+    return ok
   },
 
   /**
@@ -857,7 +686,7 @@ Page({
           ? API_BASE_URL + res.result_url
           : res.result_url
 
-        this.navigateToResult(fullResultUrl, res.cost)
+        this.navigateToResult(fullResultUrl, res.cost, 'extract')
       } else {
         throw new Error(res.error || getApp().t('common.processFail'))
       }
@@ -1055,9 +884,9 @@ Page({
   /**
    * 跳转到结果页
    */
-  navigateToResult(resultUrl, cost) {
+  navigateToResult(resultUrl, cost, mode) {
     wx.navigateTo({
-      url: `/pages/result/result?resultUrl=${encodeURIComponent(resultUrl)}&cost=${cost}`
+      url: `/pages/result/result?resultUrl=${encodeURIComponent(resultUrl)}&cost=${cost}` + (mode ? `&mode=${mode}` : '')
     })
   },
 
@@ -1098,7 +927,7 @@ Page({
       ? (PRICING.vip.combined + PRICING.vip.drawingVideo)
       : (PRICING.normal.combined + PRICING.normal.drawingVideo)
 
-    if (!await this.checkBalanceAndLogin(totalCost)) {
+    if (!await this.checkBalanceAndLogin(PRICING.normal.combined + PRICING.normal.drawingVideo, PRICING.vip.combined + PRICING.vip.drawingVideo, '手绘视频')) {
       return
     }
 
@@ -1256,10 +1085,18 @@ Page({
     })
   },
 
+  // SHARE_ATTR_V1 首页分享带 ref 归因；拿不到推广码时照常分享不带 ref
   onShareAppMessage() {
     return {
-      title: app.t('app.name') || '发型迁移',
-      path: '/pages/index/index'
+      title: getShareTitle(app),
+      path: buildSharePath('/pages/index/index')
+    }
+  },
+
+  onShareTimeline() {
+    return {
+      title: getShareTitle(app),
+      query: buildShareQuery()
     }
   }
 })

@@ -50,7 +50,7 @@ Page({
     tLoginAnd: '和',
     tLoginTip1: '新用户请使用微信一键登录注册',
     tLoginTip2: '已注册用户可使用手机号登录',
-    tLoginTip3: '会员享受50%消费折扣',
+    tLoginTip3: '会员专享价：提取10发丝、迁移20发丝、素描/综合/一句话46发丝、手绘146发丝、短剧/立体展示600发丝',
     tLoginAgreeFirst: '请先同意用户协议和隐私政策',
     tLoginSuccess: '登录成功',
     tLoginFail: '登录失败',
@@ -611,7 +611,13 @@ Page({
       })
 
       if (res.success) {
-        wx.showToast({ title: this.data.tLoginBindSuccess, icon: 'success' })
+        // PROMISE_FIX_V1: 首次注册后端同事务发 264，res.user 已是新余额
+        wx.showToast({
+          title: res.register_bonus > 0
+            ? `注册赠送${res.register_bonus}发丝已到账`
+            : this.data.tLoginBindSuccess,
+          icon: 'success'
+        })
 
         // 更新 token 和用户信息（可能合并到了已有账号）
         setToken(res.token)
@@ -647,7 +653,12 @@ Page({
                   code: code
                 })
                 if (mergeRes.success) {
-                  wx.showToast({ title: this.data.tLoginMergeSuccess, icon: 'success' })
+                  wx.showToast({
+                    title: mergeRes.register_bonus > 0
+                      ? `注册赠送${mergeRes.register_bonus}发丝已到账`
+                      : this.data.tLoginMergeSuccess,
+                    icon: 'success'
+                  })
                   setToken(mergeRes.token)
                   setUserInfo(mergeRes.user)
                   const app = getApp()

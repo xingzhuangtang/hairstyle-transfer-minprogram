@@ -31,6 +31,10 @@ class ReferralService:
     MAX_COMMISSION_TIMES = 99
     # 佣金冷却期：被推广人注册后24小时内的素描消费不计入佣金（防刷）
     COMMISSION_COOLDOWN_HOURS = 24
+    # OLD_COPY_FIX_V1: 分享文案与佣金规则一致（每2次素描/综合0.03元、
+    # 每位好友封顶99次、满10元解锁）。
+    SHARE_TEXT = ("分享二维码，朋友注册成功后，每使用 2 次素描/综合功能，"
+                  "你得 0.03 元佣金；每位好友最多奖励 99 次，佣金满 10 元解锁")
 
     def __init__(self):
         self.config = get_config()
@@ -56,11 +60,15 @@ class ReferralService:
             return None
 
     def generate_referral_code(self, user_id):
-        """为用户生成唯一的推广码"""
-        # 使用 base62 编码用户ID + 随机字符
+        """为用户生成唯一的推广码（SHARE_ATTR_V1: 生成时查重防撞码）"""
         chars = string.ascii_letters + string.digits
-        short_code = ''.join(random.choices(chars, k=8))
-        return f"ref_{short_code}"
+        for _ in range(20):
+            short_code = ''.join(random.choices(chars, k=8))
+            code = f"ref_{short_code}"
+            if not User.query.filter_by(referral_code=code).first():
+                return code
+        # 极端情况加长再试，仍由 users.referral_code 唯一约束兜底
+        return "ref_" + ''.join(random.choices(chars, k=16))
 
     def get_or_create_qrcode(self, user_id):
         """
@@ -80,7 +88,7 @@ class ReferralService:
                     "success": True,
                     "qrcode_url": user.qrcode_url,
                     "referral_code": user.referral_code,
-                    "share_text": "分享二维码，朋友注册账户成功并使用两次素描效果功能，就能迎娶人民币回家"
+                    "share_text": self.SHARE_TEXT
                 }
 
         else:
@@ -142,7 +150,7 @@ class ReferralService:
                         "success": True,
                         "qrcode_url": oss_url,
                         "referral_code": scene,
-                        "share_text": "分享二维码，朋友注册账户成功并使用两次素描效果功能，就能迎娶人民币回家"
+                        "share_text": self.SHARE_TEXT
                     }
                 else:
                     return {"success": False, "error": "二维码上传OSS失败"}
@@ -177,7 +185,7 @@ class ReferralService:
                 "success": True,
                 "qrcode_url": oss_url,
                 "referral_code": scene,
-                "share_text": "分享二维码，朋友注册账户成功并使用两次素描效果功能，就能迎娶人民币回家"
+                "share_text": self.SHARE_TEXT
             }
         return {"success": False, "error": "二维码上传OSS失败"}
 
@@ -274,50 +282,149 @@ class ReferralService:
             print(f"❌ 生成二维码图片失败: {e}")
             return None
 
+    # ==================== SHARE_ATTR_V1 ====================
+    # 分享归因：分享 path 的 ref 与扫码 scene 都是推广码，统一走 track_referral。
+    # 终态 status: bound / already_bound / self_referral / invalid / device_blocked，
+    # 全部 clear_pending=True，前端收到即可清 pending，不重试、不弹错；
+    # 只有 unauthenticated / error 时 clear_pending=False，保留待登录后补报/稍后重试。
+    # 老用户可上报：无上级则绑定（佣金 24h 冷却期自绑定时起算，见
+    # check_and_grant_commission），已有上级永不覆盖。
+    # 并发防双绑：锁被推广人 user 行串行化同一 referee 的上报，
+    # referral_relations.referee_id 唯一约束（uk_referee_id）再兜底。
+
+    @staticmethod
+    def _normalize_referral_code(raw):
+        """SHARE_ATTR_V1: 推广码归一化（去空白/URL 解码/剥 query 串）。"""
+        if raw is None:
+            return ''
+        code = str(raw).strip()
+        try:
+            from urllib.parse import unquote, parse_qs
+            code = unquote(code).strip()
+            if '=' in code:
+                qs = parse_qs(code.lstrip('?'))
+                for key in ('ref', 'scene', 'referral_code', 'code'):
+                    if qs.get(key) and qs[key][0].strip():
+                        code = qs[key][0].strip()
+                        break
+        except Exception:
+            pass
+        return code
+
+    @staticmethod
+    def _track_result(status, success, message, **extra):
+        result = {
+            'success': success,
+            'status': status,
+            'bound': status in ('bound', 'already_bound'),
+            'clear_pending': True,
+            'message': message,
+        }
+        result.update(extra)
+        return result
+
     def track_referral(self, user_id, scene):
         """
-        追踪扫码来源，建立推广关系
-        当新用户通过扫码进入小程序时调用
+        SHARE_ATTR_V1: 追踪分享/扫码来源，建立推广关系（幂等）。
+        scene 入参即推广码（前端 body 的 ref/scene 任一，接口层已合并）。
         """
-        # 查找推广码对应的推广人
-        referrer = User.query.filter_by(referral_code=scene).first()
-        if not referrer:
-            return {"success": False, "error": "推广码无效"}
+        from sqlalchemy.exc import IntegrityError
 
-        # 不能自己推广自己
-        if referrer.id == user_id:
-            return {"success": False, "error": "不能自己推广自己"}
+        code = self._normalize_referral_code(scene)
+        if not user_id:
+            return {'success': False, 'status': 'unauthenticated',
+                    'bound': False, 'clear_pending': False,
+                    'message': '请先登录'}
+        if not code or len(code) > 32:
+            print(f"SHARE_ATTR_V1 invalid(空/超长) user_id={user_id}")
+            return self._track_result('invalid', False, '推广码无效')
 
-        # 检查是否已有推广关系
-        existing = ReferralRelation.query.filter_by(referee_id=user_id).first()
+        # 结束旧事务快照，再锁被推广人行：同一 referee 的并发上报串行执行，
+        # 后到者必能看到先到者已提交的关系（MySQL InnoDB 行锁）。
+        db.session.rollback()
+        user_query = User.query.filter(User.id == user_id)
+        if db.engine.dialect.name == 'mysql':
+            user_query = user_query.with_for_update()
+        user = user_query.first()
+        if not user:
+            db.session.rollback()
+            return {'success': False, 'status': 'unauthenticated',
+                    'bound': False, 'clear_pending': False,
+                    'message': '请先登录'}
+        if getattr(user, 'is_deactivated', False):
+            db.session.rollback()
+            print(f"SHARE_ATTR_V1 deactivated user_id={user_id}")
+            return self._track_result('deactivated', False, '账号已注销')
+
+        # 已有上级永不覆盖（老用户/重复上报/并发后到者都走这里，幂等）
+        existing = (ReferralRelation.query.filter_by(referee_id=user_id)
+                    .order_by(ReferralRelation.id.asc()).first())
         if existing:
-            return {"success": True, "message": "推广关系已存在", "referrer_id": existing.referrer_id}
+            referrer_id = existing.referrer_id
+            db.session.rollback()  # 释放行锁
+            print(f"SHARE_ATTR_V1 already_bound user_id={user_id}, "
+                  f"referrer_id={referrer_id}")
+            return self._track_result(
+                'already_bound', True, '推广关系已存在',
+                referral_tracked=False, referrer_id=referrer_id)
 
-        # 检查设备ID防刷
-        user = User.query.get(user_id)
-        if user and user.device_id:
+        # 推广码不存在/重码/推广人已注销：一律 invalid，不报错刷屏
+        referrers = User.query.filter_by(referral_code=code).limit(2).all()
+        if len(referrers) != 1 or getattr(referrers[0], 'is_deactivated', False):
+            reason = ('not_found' if not referrers else
+                      'duplicate_code' if len(referrers) > 1 else 'deactivated')
+            db.session.rollback()
+            print(f"SHARE_ATTR_V1 invalid({reason}) user_id={user_id}")
+            return self._track_result('invalid', False, '推广码无效')
+        referrer = referrers[0]
+
+        # 防自荐：自己的码不绑定
+        if referrer.id == user_id:
+            db.session.rollback()
+            print(f"SHARE_ATTR_V1 self_referral user_id={user_id}")
+            return self._track_result('self_referral', False, '不能自己推广自己')
+
+        # 设备ID防刷（沿用原规则：同设备已有其他账号则不绑定）
+        if user.device_id:
             same_device = User.query.filter(
                 User.device_id == user.device_id,
                 User.id != user_id
             ).first()
             if same_device:
-                return {"success": False, "error": "设备已存在，无法建立推广关系"}
+                db.session.rollback()
+                print(f"SHARE_ATTR_V1 device_blocked user_id={user_id}, "
+                      f"referrer_id={referrer.id}")
+                return self._track_result(
+                    'device_blocked', False, '设备已存在，无法建立推广关系')
 
-        # 创建推广关系
         relation = ReferralRelation(
             referrer_id=referrer.id,
             referee_id=user_id,
-            scene=scene,
+            scene=code,
             status='active'  # 用户已进入小程序，设为 active
         )
-        db.session.add(relation)
-        db.session.commit()
+        try:
+            db.session.add(relation)
+            db.session.commit()
+        except IntegrityError:
+            # 唯一约束兜底：并发抢先绑定成功，按 already_bound 幂等返回
+            db.session.rollback()
+            existing = (ReferralRelation.query.filter_by(referee_id=user_id)
+                        .order_by(ReferralRelation.id.asc()).first())
+            if existing:
+                print(f"SHARE_ATTR_V1 already_bound(唯一约束) user_id={user_id}, "
+                      f"referrer_id={existing.referrer_id}")
+                return self._track_result(
+                    'already_bound', True, '推广关系已存在',
+                    referral_tracked=False, referrer_id=existing.referrer_id)
+            print(f"SHARE_ATTR_V1 error(唯一冲突无关系) user_id={user_id}")
+            return {'success': False, 'status': 'error', 'bound': False,
+                    'clear_pending': False, 'message': '追踪失败，请重试'}
 
-        return {
-            "success": True,
-            "referral_tracked": True,
-            "referrer_id": referrer.id
-        }
+        print(f"SHARE_ATTR_V1 bound user_id={user_id}, referrer_id={referrer.id}")
+        return self._track_result(
+            'bound', True, '推广关系已建立',
+            referral_tracked=True, referrer_id=referrer.id)
 
     def check_and_grant_commission(self, user_id):
         """
@@ -543,6 +650,19 @@ class ReferralService:
         if amount < Decimal('1.00'):
             return {"success": False, "error": "最低提现金额为1元"}
 
+        # MONEY_FIX_V1 预扣余额（原子更新防并发重复打款）：余额足够才扣
+        updated = (User.query.filter(User.id == user_id,
+                                     User.cash_balance >= amount,
+                                     User.cash_balance >= self.UNLOCK_THRESHOLD)
+                   .update({User.cash_balance: User.cash_balance - amount},
+                           synchronize_session=False))
+        if updated != 1:
+            db.session.rollback()
+            return {"success": False, "error": "余额不足或已被占用，请刷新后重试"}
+        db.session.commit()
+        db.session.expire_all()
+        user = User.query.get(user_id)
+
         # 创建提现记录
         withdrawal = CashWithdrawalRecord(
             user_id=user_id,
@@ -573,8 +693,7 @@ class ReferralService:
                 withdrawal.wechat_payment_no = result.get('payment_no', '')
                 withdrawal.processed_at = datetime.now()
 
-                # 扣除余额
-                user.cash_balance = balance - amount
+                # MONEY_FIX_V1 余额已预扣，此处不再扣
 
                 # 记录财务流水
                 from financial_service import FinancialService
@@ -597,15 +716,24 @@ class ReferralService:
                 withdrawal.status = 'failed'
                 withdrawal.fail_reason = result.get('error', '提现失败')
                 withdrawal.processed_at = datetime.now()
+                # MONEY_FIX_V1 打款失败退回预扣
+                User.query.filter(User.id == user_id).update(
+                    {User.cash_balance: User.cash_balance + amount}, synchronize_session=False)
                 db.session.commit()
 
                 return {"success": False, "error": result.get('error', '提现失败')}
 
         except Exception as e:
             db.session.rollback()
-            withdrawal.status = 'failed'
-            withdrawal.fail_reason = str(e)
-            withdrawal.processed_at = datetime.now()
-            db.session.commit()
+            withdrawal = CashWithdrawalRecord.query.get(withdrawal.id)
+            if withdrawal and withdrawal.status != 'success':
+                withdrawal.status = 'failed'
+                withdrawal.fail_reason = str(e)
+                withdrawal.processed_at = datetime.now()
+                # MONEY_FIX_V1 异常退回预扣（打款结果未知时需人工核对微信单号）
+                User.query.filter(User.id == user_id).update(
+                    {User.cash_balance: User.cash_balance + amount}, synchronize_session=False)
+                db.session.commit()
+            print(f"MONEY_FIX_V1 提现异常已退回预扣 user_id={user_id} amount={amount}: {e}")
 
             return {"success": False, "error": f"提现处理失败：{str(e)}"}

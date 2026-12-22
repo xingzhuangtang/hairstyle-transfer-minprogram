@@ -8,6 +8,49 @@ import { getToken, clearAuthInfo } from './storage.js'
 import { getDeviceId } from './device.js'
 
 /**
+ * DEACTIVATE_FIX_V1 注销账号拦截：清认证、不静默重登、只弹一次提示
+ */
+let _deactivatedModalShown = false
+function handleAccountDeactivated() {
+  console.log('DEACTIVATE_FIX_V1 账号已注销，清除认证信息')
+  clearAuthInfo()
+  try {
+    wx.removeStorageSync('userInfo')
+    wx.removeStorageSync('pending_orders')
+    const app = getApp()
+    if (app && app.globalData) {
+      app.globalData.token = null
+      app.globalData.userInfo = null
+      app.globalData.isPremium = false
+      app.globalData.accountDeactivated = true
+    }
+  } catch (e) {}
+  // 与 app.js 共用 globalData 标志，两路只弹一次
+  try {
+    const app2 = getApp()
+    if (app2 && app2.globalData) {
+      if (app2.globalData._deactivatedModalShown) return
+      app2.globalData._deactivatedModalShown = true
+    }
+  } catch (e) {}
+  if (_deactivatedModalShown) return
+  _deactivatedModalShown = true
+  let title = '注销账号'
+  let content = '账号已注销，原余额和历史无法恢复'
+  let confirmText = '确定'
+  try {
+    const t = (key) => getApp().t(key)
+    if (t('profile.deactivateAccount') !== 'profile.deactivateAccount') title = t('profile.deactivateAccount')
+    if (t('profile.deactivatedNotice') !== 'profile.deactivatedNotice') content = t('profile.deactivatedNotice')
+    if (t('common.confirm') !== 'common.confirm') confirmText = t('common.confirm')
+  } catch (e) {}
+  wx.showModal({ title, content, showCancel: false, confirmText })
+}
+function isDeactivatedResponse(statusCode, data) {
+  return statusCode === 403 && data && data.code === 'ACCOUNT_DEACTIVATED'
+}
+
+/**
  * SEC_JWT_V1 静默重登：wx.login 换新 token（7天有效期，过期自动续）
  */
 let _reloginPromise = null
@@ -27,7 +70,16 @@ function silentRelogin() {
               wx.setStorageSync('token', res.data.token)
               if (res.data.user) wx.setStorageSync('user_info', res.data.user)
               console.log('SEC_JWT_V1 静默重登成功')
+              // SHARE_ATTR_V1 重登后补报分享归因 pending
+              try {
+                const app = getApp()
+                if (app && app.trackPendingReferral) app.trackPendingReferral()
+              } catch (e) {}
               resolve(true)
+            } else if (isDeactivatedResponse(res.statusCode, res.data)) {
+              // DEACTIVATE_FIX_V1 已注销：不重试、不再静默重登
+              handleAccountDeactivated()
+              resolve(false)
             } else resolve(false)
           },
           fail: () => resolve(false)
@@ -128,9 +180,21 @@ function request(options) {
         // 403 禁止访问
         else if (res.statusCode === 403) {
           const t = (key) => getApp().t(key)
+          // DEACTIVATE_FIX_V1 已注销账号：清认证、不静默重登、只弹一次
+          if (isDeactivatedResponse(res.statusCode, res.data)) {
+            handleAccountDeactivated()
+            reject({
+              error: (res.data && res.data.error) || '账号已注销，原余额和历史无法恢复',
+              code: 'ACCOUNT_DEACTIVATED',
+              statusCode: 403,
+              data: res.data
+            })
+            return
+          }
           reject({
-            error: res.data.error || t('common.noPermission'),
-            code: 403
+            error: (res.data && res.data.error) || t('common.noPermission'),
+            code: 403,
+            data: res.data
           })
         }
         // 404 未找到
@@ -288,6 +352,16 @@ export function uploadFile(filePath, formData = {}) {
             error: t('common.sessionExpired'),
             code: 401
           })
+        } else if (res.statusCode === 403) {
+          // DEACTIVATE_FIX_V1 上传遇已注销账号同样拦截
+          let data = null
+          try { data = JSON.parse(res.data) } catch (e) {}
+          if (isDeactivatedResponse(res.statusCode, data)) {
+            handleAccountDeactivated()
+            reject({ error: (data && data.error) || '账号已注销，原余额和历史无法恢复', code: 'ACCOUNT_DEACTIVATED', statusCode: 403, data })
+          } else {
+            reject({ error: t('common.uploadFail'), code: 403, data })
+          }
         } else {
           reject({
             error: t('common.uploadFail'),

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 账户服务模块
-处理注册赠送、余额不足自动赠送、账户注销等功能
+处理注册赠送、余额不足引导、账户注销等功能
 """
 
 from datetime import datetime, timedelta
@@ -29,30 +29,57 @@ class AccountService:
         self.guest_auto_renew_bonus = GUEST_MODE_CONFIG.get('auto_renew_bonus', 0)
         self.guest_max_bonus_per_year = GUEST_MODE_CONFIG.get('max_bonus_per_year', 1)
 
-    def register_user(self, user):
+    def register_user(self, user, commit=True):
         """
         用户注册时自动赠送头发丝（梳子卡槽）
 
+        PROMISE_FIX_V1:
+        - 必须已绑定手机号完成注册才可领取，游客（未绑手机）直接拒绝
+        - 条件 UPDATE 原子发放：只有 registered_bonus_used_count 为 0/NULL
+          的那一次更新能成功，并发重复调用只有一个能领到
+        - commit=False 时不提交，由调用方（绑手机流程）在同一事务内提交
+
         Args:
             user: User 对象
+            commit: 是否在本方法内提交事务
 
         Returns:
-            dict: {success, error}
+            dict: {success, bonus_hairs} 或 {success: False, error, code}
         """
         try:
-            # 防重复领取检查
-            if user.registered_bonus_used_count and user.registered_bonus_used_count > 0:
+            # PROMISE_FIX_V1: 未绑手机 = 未完成注册（游客），不发注册赠送
+            if not getattr(user, 'phone', None):
+                print(f"PROMISE_FIX_V1 注册赠送拒绝(未绑手机): user_id={user.id}")
                 return {
                     'success': False,
-                    'error': '注册赠送已领取，不可重复领取'
+                    'code': 'NOT_REGISTERED',
+                    'error': '请先绑定手机号完成注册，再领取注册赠送'
                 }
 
-            # 注册时自动赠送 264 根头发丝到梳子卡槽
-            user.comb_hairs += self.register_bonus_hairs
+            # PROMISE_FIX_V1: 原子发放。条件更新同时加余额和打标记，
+            # 已领过（count>0）或并发已被领走时更新行数为 0，不重复发。
+            from sqlalchemy import or_
+            updated = User.query.filter(
+                User.id == user.id,
+                or_(
+                    User.registered_bonus_used_count == 0,
+                    User.registered_bonus_used_count.is_(None)
+                )
+            ).update({
+                'comb_hairs': User.comb_hairs + self.register_bonus_hairs,
+                'registered_bonus_used_count': 1,
+                'last_registered_bonus_time': datetime.now()
+            }, synchronize_session=False)
 
-            # 更新注册赠送标记
-            user.registered_bonus_used_count = (user.registered_bonus_used_count or 0) + 1
-            user.last_registered_bonus_time = datetime.now()
+            if not updated:
+                if commit:
+                    db.session.rollback()
+                print(f"PROMISE_FIX_V1 注册赠送拒绝(已领取): user_id={user.id}")
+                return {
+                    'success': False,
+                    'code': 'ALREADY_CLAIMED',
+                    'error': '注册赠送已领取，不可重复领取'
+                }
 
             # 创建财务记录
             from models import FinancialRecord
@@ -69,9 +96,16 @@ class AccountService:
             )
             db.session.add(bonus_record)
 
-            db.session.commit()
+            if commit:
+                db.session.commit()
+            else:
+                db.session.flush()
 
-            print(f"✅ 用户注册赠送头发丝：user_id={user.id}, bonus={self.register_bonus_hairs}")
+            # 条件 UPDATE 绕过了 session 内对象，过期后重读保证余额最新
+            db.session.expire(user)
+
+            print(f"PROMISE_FIX_V1 注册赠送到账: user_id={user.id}, "
+                  f"bonus={self.register_bonus_hairs}, comb_hairs={user.comb_hairs}")
 
             return {
                 'success': True,
@@ -79,143 +113,24 @@ class AccountService:
             }
 
         except Exception as e:
-            db.session.rollback()
-            print(f"❌ 用户注册赠送头发丝失败：{e}")
+            if commit:
+                db.session.rollback()
+            print(f"❌ PROMISE_FIX_V1 用户注册赠送头发丝失败：{e}")
             return {
                 'success': False,
                 'error': str(e)
             }
 
     def check_and_add_bonus_for_insufficient(self, user):
-        """
-        检查并添加余额不足时的自动赠送头发丝
-
-        Args:
-            user: User 对象
-
-        Returns:
-            dict: {success, bonus_added, error}
-        """
-        try:
-            # 查找最近一次余额不足提醒的记录
-            from models import InsufficientReminder
-
-            # 查找最近一次余额不足提醒
-            last_reminder = InsufficientReminder.query.filter_by(
-                user_id=user.id
-            ).order_by(InsufficientReminder.reminded_at.desc()).first()
-
-            # 如果没有记录过，或者距离上次提醒已经超过 4 小时
-            should_add_bonus = False
-
-            if not last_reminder:
-                # 第一次余额不足，记录提醒时间
-                reminder = InsufficientReminder(
-                    user_id=user.id,
-                    reminded_at=datetime.now()
-                )
-                db.session.add(reminder)
-                db.session.commit()
-
-                print(f"✅ 记录余额不足提醒：user_id={user.id}")
-                return {
-                    'success': True,
-                    'bonus_added': False,
-                    'message': '已记录余额不足提醒时间'
-                }
-
-            # 检查距离上次提醒是否超过 4 小时
-            hours_since_last_reminder = (datetime.now() - last_reminder.reminded_at).total_seconds() / 3600
-
-            if hours_since_last_reminder >= 4:
-                # 超过 4 小时，检查是否在 4 小时内充值
-                # 查找 4 小时内的充值记录
-                from models import RechargeRecord
-
-                four_hours_ago = datetime.now() - timedelta(hours=4)
-                recent_recharge = RechargeRecord.query.filter(
-                    RechargeRecord.user_id == user.id,
-                    RechargeRecord.payment_status == 'success',
-                    RechargeRecord.paid_at >= four_hours_ago
-                ).first()
-
-                if not recent_recharge:
-                    # 4 小时内没有充值，检查一年内的赠送次数
-                    one_year_ago = datetime.now() - timedelta(days=365)
-                    bonus_count = InsufficientReminder.query.filter(
-                        InsufficientReminder.user_id == user.id,
-                        InsufficientReminder.bonus_added_at >= one_year_ago,
-                        InsufficientReminder.bonus_added == True
-                    ).count()
-
-                    if bonus_count < self.max_bonus_times_per_year:
-                        # 一年内赠送次数少于 36 次，可以赠送
-                        bonus_hairs = self.normal_user_bonus_hairs if user.member_level == 'normal' else self.vip_user_bonus_hairs
-
-                        user.comb_hairs += bonus_hairs
-
-                        # 创建财务记录
-                        from models import FinancialRecord
-                        bonus_record = FinancialRecord(
-                            user_id=user.id,
-                            record_type='recharge',
-                            amount=0,
-                            description=f'余额不足自动赠送 {bonus_hairs} 梳子发丝 ({user.member_level}用户)',
-                            payment_method='insufficient_bonus',
-                            related_id=last_reminder.id,
-                            related_type='insufficient_reminder',
-                            hairs_changed=bonus_hairs,
-                            status='success'
-                        )
-                        db.session.add(bonus_record)
-
-                        # 更新提醒记录
-                        last_reminder.bonus_added = True
-                        last_reminder.bonus_hairs = bonus_hairs
-                        last_reminder.bonus_added_at = datetime.now()
-
-                        db.session.commit()
-
-                        should_add_bonus = True
-
-                        print(f"✅ 余额不足自动赠送头发丝：user_id={user.id}, bonus={bonus_hairs}, "
-                              f"type={'normal' if user.member_level == 'normal' else 'vip'}")
-                    else:
-                        # 一年内已赠送 36 次，不再赠送
-                        print(f"⚠️ 用户已达到年度赠送次数上限：user_id={user.id}")
-
-                        # 更新提醒记录
-                        last_reminder.bonus_added = False
-                        db.session.commit()
-
-            # 记录新的余额不足提醒
-            if not should_add_bonus:
-                reminder = InsufficientReminder(
-                    user_id=user.id,
-                    reminded_at=datetime.now()
-                )
-                db.session.add(reminder)
-                db.session.commit()
-
-                return {
-                    'success': True,
-                    'bonus_added': False,
-                    'message': '已记录余额不足提醒时间'
-                }
-
-            return {
-                'success': True,
-                'bonus_added': should_add_bonus,
-                'bonus_hairs': last_reminder.bonus_hairs if should_add_bonus and last_reminder.bonus_hairs else 0
-            }
-
-        except Exception as e:
-            db.session.rollback()
-            print(f"❌ 检查余额不足自动赠送失败：{e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+        """OLD_COPY_FIX_V1: 余额不足自动赠送已下线，不再发放。"""
+        return {
+            'success': True,
+            'bonus_added': False,
+            'hairs': 0,
+            'action': 'register' if getattr(user, 'user_type', None) == 'guest' else 'recharge',
+            'code': 'NO_AUTO_RENEW',
+            'message': '免费额度无续赠；游客完成新用户注册再送 264 根发丝，注册用户可充值或升级会员享会员专享价',
+        }
 
     def deactivate_account(self, user):
         """
@@ -232,7 +147,18 @@ class AccountService:
             if user.is_deactivated:
                 return {
                     'success': False,
+                    'code': 'ACCOUNT_DEACTIVATED',
                     'error': '账户已注销'
+                }
+
+            # DEACTIVATE_FIX_V1: 开发者/实验账号禁止注销（函数内导入避免循环导入）
+            from auth import is_developer, is_experiment_user
+            if is_developer(user.id) or is_experiment_user(user.id):
+                print(f"DEACTIVATE_FIX_V1 拒绝注销开发者/实验账号: user_id={user.id}")
+                return {
+                    'success': False,
+                    'code': 'DEVELOPER_ACCOUNT_CANNOT_DEACTIVATE',
+                    'error': '开发者/实验账号禁止注销'
                 }
 
             # 记录注销前的余额
@@ -245,22 +171,31 @@ class AccountService:
             user.is_deactivated = True
             user.deactivated_at = datetime.now()
 
-            # 头发丝归零
+            # 头发丝归零（剩余发丝作废）
             user.scissor_hairs = 0
             user.comb_hairs = 0
 
-            # 清空 openid 和 phone（可选，根据需求）
-            # user.openid = None
-            # user.phone = None
+            # DEACTIVATE_FIX_V1: 匿名化个人信息（隐私承诺：删除或匿名化）
+            user.phone = None
+            user.nickname = None
+            user.avatar_url = None
+            user.unionid = None
+            user.referral_code = None
+            # openid 保留：用于 wechat_login 识别已注销并拦截重登，
+            # 清掉会让同一微信重新注册成新账号绕过注销。
+            user.cash_balance = 0
+            user.member_level = 'normal'
+            user.member_expire_at = None
 
             db.session.commit()
 
-            print(f"✅ 账户注销成功：user_id={user.id}, "
+            print(f"DEACTIVATE_FIX_V1 ✅ 账户注销成功：user_id={user.id}, "
                   f"scissor={final_scissor_hairs}, comb={final_comb_hairs}, "
                   f"total={final_total_hairs}, recharge={final_total_recharge}")
 
             return {
                 'success': True,
+                'code': 'ACCOUNT_DEACTIVATED',
                 'message': '账户已注销',
                 'final_balance': {
                     'scissor_hairs': final_scissor_hairs,
@@ -366,7 +301,7 @@ class AccountService:
             return {
                 'success': True,
                 'hairs': self.guest_initial_bonus,
-                'message': f'游客体验金{self.guest_initial_bonus}根已发放'
+                'message': f'游客体验金{self.guest_initial_bonus}根发丝已发放'
             }
 
         except Exception as e:
@@ -378,179 +313,26 @@ class AccountService:
             }
 
     def handle_guest_insufficient_balance(self, user, cost):
-        """
-        处理游客余额不足情况
-
-        Args:
-            user: 用户对象
-            cost: 所需发丝数量
-
-        Returns:
-            dict: {
-                'action': 'register_or_wait',
-                'message': str,
-                'next_check_time': datetime | None,
-                'record_id': int | None
-            }
-        """
-        try:
-            if user.user_type != 'guest':
-                return None  # 非游客，走普通用户流程
-
-            # 检查年度上限
-            bonus_count = self._get_guest_bonus_count_this_year(user)
-            if bonus_count >= self.guest_max_bonus_per_year:
-                return {
-                    'action': 'register',
-                    'message': '游客免费额度已用完，请完成新用户注册，再送 3 次免费生成（264 根头发丝）',
-                    'code': 'GUEST_BONUS_EXHAUSTED'
-                }
-
-            # 创建余额不足提醒记录（4 小时续赠）
-            reminder = GuestBonusRecord(
-                user_id=user.id,
-                openid=user.openid,
-                bonus_type='auto_renew',
-                hairs_added=self.guest_auto_renew_bonus,
-                trigger_reason='insufficient_balance',
-                reminded_at=datetime.now(),
-                next_check_time=datetime.now() + timedelta(hours=4),
-                is_completed=False
-            )
-            db.session.add(reminder)
-            db.session.commit()
-
-            print(f"✅ 游客余额不足提醒：user_id={user.id}, openid={user.openid}, "
-                  f"next_check_time={reminder.next_check_time}")
-
-            return {
-                'action': 'register_or_wait',
-                'message': f'游客免费额度已用完，完成新用户注册，再送 3 次免费生成（{self.register_bonus_hairs}根头发丝）',
-                'next_check_time': reminder.next_check_time,
-                'record_id': reminder.id
-            }
-
-        except Exception as e:
-            db.session.rollback()
-            print(f"❌ 处理游客余额不足失败：{e}")
-            return {
-                'action': 'register',
-                'message': '系统繁忙，请稍后再试',
-                'error': str(e)
-            }
+        """OLD_COPY_FIX_V1: 游客余额不足只引导注册，不建续赠记录。"""
+        if user.user_type != 'guest':
+            return None  # 非游客，走普通用户流程
+        return {
+            'action': 'register',
+            'message': f'游客免费额度已用完且无续赠，完成新用户注册，再送 3 次免费生成（{self.register_bonus_hairs}根发丝）',
+            'code': 'GUEST_BONUS_EXHAUSTED',
+        }
 
     def check_and_grant_guest_bonus(self, user):
-        """
-        检查并授予游客 4 小时续赠额度
-
-        触发条件：
-        1. 用户类型为 guest
-        2. 存在未完成的赠送记录
-        3. 距离提醒时间已超过 4 小时
-        4. 期间未完成新用户注册
-        5. 未达到年度上限
-        6. 用户实际使用了产品（有消费记录）
-
-        Args:
-            user: 用户对象
-
-        Returns:
-            dict: {'success': bool, 'hairs': int, 'message': str, 'error': str}
-        """
-        try:
-            # 检查年度上限
-            bonus_count = self._get_guest_bonus_count_this_year(user)
-            if bonus_count >= self.guest_max_bonus_per_year:
-                return {
-                    'success': False,
-                    'error': '本年度游客免费额度已用完',
-                    'code': 'GUEST_BONUS_EXHAUSTED'
-                }
-
-            # 查找待处理的赠送记录
-            pending_records = GuestBonusRecord.query.filter(
-                GuestBonusRecord.user_id == user.id,
-                GuestBonusRecord.bonus_type == 'auto_renew',
-                GuestBonusRecord.is_completed == False,
-                GuestBonusRecord.next_check_time <= datetime.now()
-            ).order_by(GuestBonusRecord.reminded_at.desc()).limit(1).all()
-
-            if not pending_records:
-                return {
-                    'success': False,
-                    'error': '没有待处理的赠送记录',
-                    'code': 'NO_PENDING_RECORD'
-                }
-
-            record = pending_records[0]
-
-            # 检查是否已注册（user_type 变化）
-            if user.user_type != 'guest':
-                # 用户已注册，取消赠送
-                record.is_completed = True
-                db.session.commit()
-                return {
-                    'success': False,
-                    'error': '用户已注册，取消游客赠送',
-                    'code': 'USER_REGISTERED'
-                }
-
-            # 检查是否实际使用过产品（有消费记录）
-            has_consumption = ConsumptionRecord.query.filter_by(
-                user_id=user.id,
-                status='success'
-            ).first() is not None
-
-            if not has_consumption:
-                # 没有实际使用过产品，不赠送
-                return {
-                    'success': False,
-                    'error': '未检测到产品使用记录',
-                    'code': 'NO_CONSUMPTION'
-                }
-
-            # 执行赠送
-            user.comb_hairs += self.guest_auto_renew_bonus
-            user.guest_bonus_used_count += 1
-            user.last_guest_bonus_time = datetime.now()
-
-            # 更新记录
-            record.bonus_added_at = datetime.now()
-            record.is_completed = True
-
-            # 创建财务记录
-            from models import FinancialRecord
-            bonus_record = FinancialRecord(
-                user_id=user.id,
-                record_type='recharge',
-                amount=0,
-                description=f'游客 4 小时续赠 {self.guest_auto_renew_bonus} 梳子发丝',
-                payment_method='guest_auto_renew_bonus',
-                related_id=record.id,
-                related_type='guest_bonus_record',
-                hairs_changed=self.guest_auto_renew_bonus,
-                status='success'
-            )
-            db.session.add(bonus_record)
-
-            db.session.commit()
-
-            print(f"✅ 游客 4 小时续赠头发丝：user_id={user.id}, openid={user.openid}, "
-                  f"bonus={self.guest_auto_renew_bonus}")
-
-            return {
-                'success': True,
-                'hairs': self.guest_auto_renew_bonus,
-                'message': f'游客免费额度{self.guest_auto_renew_bonus}根已续期'
-            }
-
-        except Exception as e:
-            db.session.rollback()
-            print(f"❌ 检查并授予游客 4 小时续赠额度失败：{e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+        """OLD_COPY_FIX_V1: 游客续赠已下线，不再发放。"""
+        return {
+            'success': False,
+            'bonus_added': False,
+            'hairs': 0,
+            'action': 'register',
+            'code': 'NO_AUTO_RENEW',
+            'error': '免费额度无续赠；完成新用户注册，再送 3 次免费生成（264 根发丝）',
+            'message': '免费额度无续赠；完成新用户注册，再送 3 次免费生成（264 根发丝）',
+        }
 
     def _get_registered_bonus_count_this_year(self, user):
         """
@@ -571,190 +353,26 @@ class AccountService:
         return count
 
     def handle_registered_insufficient_balance(self, user, cost):
-        """
-        处理普通用户/会员余额不足情况
-
-        Args:
-            user: 用户对象（registered 或 vip 类型）
-            cost: 所需发丝数量
-
-        Returns:
-            dict: {
-                'action': 'wait',
-                'message': str,
-                'vip_upgrade_message': str | None,
-                'next_check_time': datetime | None,
-                'record_id': int | None,
-                'annual_limit_reached': bool
-            }
-        """
-        try:
-            # 检查年度上限
-            bonus_count = self._get_registered_bonus_count_this_year(user)
-            if bonus_count >= self.max_bonus_times_per_year:
-                return {
-                    'action': 'recharge',
-                    'message': '免费额度已用完，充值 10 元约可生成 11 次，或升级会员享半价',
-                    'vip_upgrade_message': '升级会员更实惠哦！等你啊 baby！！！',
-                    'annual_limit_reached': True
-                }
-
-            # 创建余额不足提醒记录
-            reminder = UserBonusRecord(
-                user_id=user.id,
-                user_type_at_bonus=user.member_level,
-                bonus_type='auto_renew',
-                hairs_added=self.normal_user_bonus_hairs if user.member_level == 'normal' else self.vip_user_bonus_hairs,
-                reminded_at=datetime.now(),
-                next_check_time=datetime.now() + timedelta(hours=4),
-                is_completed=False
-            )
-            db.session.add(reminder)
-            db.session.commit()
-
-            # 普通用户需要显示双重提示
-            vip_upgrade_message = None
-            if user.member_level == 'normal':
-                vip_upgrade_message = '升级会员更实惠哦！等你啊  baby！'
-
-            return {
-                'action': 'wait',
-                'message': '免费额度已用完，充值 10 元约可生成 11 次，或升级会员享半价',
-                'vip_upgrade_message': vip_upgrade_message,
-                'next_check_time': reminder.next_check_time,
-                'record_id': reminder.id,
-                'annual_limit_reached': False
-            }
-
-        except Exception as e:
-            db.session.rollback()
-            print(f"❌ 处理普通用户/会员余额不足失败：{e}")
-            return {
-                'action': 'recharge',
-                'message': '系统繁忙，请稍后再试',
-                'error': str(e),
-                'annual_limit_reached': False
-            }
+        """OLD_COPY_FIX_V1: 普通用户/会员余额不足只引导充值/会员，
+        不建续赠记录、不返回可领取时间。"""
+        vip_upgrade_message = None
+        if user.member_level == 'normal':
+            vip_upgrade_message = '升级会员享会员专享价：素描/综合/一句话生成发型 46 发丝/次'
+        return {
+            'action': 'recharge',
+            'message': '免费额度已用完且无续赠，充值 10 元约可生成 11 次，或升级会员享会员专享价',
+            'vip_upgrade_message': vip_upgrade_message,
+            'annual_limit_reached': True,
+        }
 
     def check_and_grant_registered_bonus(self, user):
-        """
-        检查并授予普通用户/会员 4 小时续赠额度
-
-        触发条件：
-        1. 用户类型为 registered 或 vip（会员未过期）
-        2. 存在未完成的赠送记录
-        3. 距离提醒时间已超过 4 小时
-        4. 期间未充值（充值则取消赠送）
-        5. 未达到年度上限
-        6. 用户实际使用了产品（有消费记录）
-
-        Args:
-            user: 用户对象
-
-        Returns:
-            dict: {'success': bool, 'hairs': int, 'message': str, 'error': str}
-        """
-        try:
-            # 检查年度上限
-            bonus_count = self._get_registered_bonus_count_this_year(user)
-            if bonus_count >= self.max_bonus_times_per_year:
-                return {
-                    'success': False,
-                    'error': '本年度免费额度已用完',
-                    'code': 'BONUS_EXHAUSTED'
-                }
-
-            # 查找待处理的赠送记录
-            pending_records = UserBonusRecord.query.filter(
-                UserBonusRecord.user_id == user.id,
-                UserBonusRecord.is_completed == False,
-                UserBonusRecord.next_check_time <= datetime.now()
-            ).order_by(UserBonusRecord.reminded_at.desc()).limit(1).all()
-
-            if not pending_records:
-                return {
-                    'success': False,
-                    'error': '没有待处理的赠送记录',
-                    'code': 'NO_PENDING_RECORD'
-                }
-
-            record = pending_records[0]
-
-            # 检查期间是否充值（充值则取消赠送）
-            recent_recharge = RechargeRecord.query.filter(
-                RechargeRecord.user_id == user.id,
-                RechargeRecord.payment_status == 'success',
-                RechargeRecord.paid_at >= record.reminded_at
-            ).first()
-
-            if recent_recharge:
-                # 期间已充值，取消赠送
-                record.is_completed = True
-                db.session.commit()
-                return {
-                    'success': False,
-                    'error': '期间已充值，取消免费赠送',
-                    'code': 'RECHARGED'
-                }
-
-            # 检查是否实际使用过产品（有消费记录）
-            has_consumption = ConsumptionRecord.query.filter(
-                ConsumptionRecord.user_id == user.id,
-                ConsumptionRecord.status == 'success',
-                ConsumptionRecord.created_at >= record.reminded_at
-            ).first() is not None
-
-            if not has_consumption:
-                # 没有实际使用过产品，不赠送
-                record.is_completed = True
-                db.session.commit()
-                return {
-                    'success': False,
-                    'error': '未检测到产品使用记录',
-                    'code': 'NO_CONSUMPTION'
-                }
-
-            # 执行赠送
-            bonus_hairs = record.hairs_added
-            user.comb_hairs += bonus_hairs
-            user.registered_bonus_used_count += 1
-            user.last_registered_bonus_time = datetime.now()
-
-            # 更新记录
-            record.bonus_added_at = datetime.now()
-            record.is_completed = True
-            record.has_consumption_before_bonus = True
-
-            # 创建财务记录
-            from models import FinancialRecord
-            bonus_record = FinancialRecord(
-                user_id=user.id,
-                record_type='recharge',
-                amount=0,
-                description=f'{user.member_level}用户 4 小时续赠 {bonus_hairs} 梳子发丝',
-                payment_method='registered_auto_renew_bonus',
-                related_id=record.id,
-                related_type='user_bonus_record',
-                hairs_changed=bonus_hairs,
-                status='success'
-            )
-            db.session.add(bonus_record)
-
-            db.session.commit()
-
-            print(f"✅ 普通用户/会员 4 小时续赠头发丝：user_id={user.id}, "
-                  f"user_type={user.member_level}, bonus={bonus_hairs}")
-
-            return {
-                'success': True,
-                'hairs': bonus_hairs,
-                'message': f'免费额度{bonus_hairs}根已到账'
-            }
-
-        except Exception as e:
-            db.session.rollback()
-            print(f"❌ 检查并授予普通用户/会员 4 小时续赠额度失败：{e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+        """OLD_COPY_FIX_V1: 普通用户/会员续赠已下线，不再发放。"""
+        return {
+            'success': False,
+            'bonus_added': False,
+            'hairs': 0,
+            'action': 'recharge',
+            'code': 'NO_AUTO_RENEW',
+            'error': '免费额度无续赠；可充值发丝，或升级会员享会员专享价',
+            'message': '免费额度无续赠；可充值发丝，或升级会员享会员专享价',
+        }

@@ -5,6 +5,19 @@
 
 import { post, get } from './request.js'
 import { setToken, getToken, setUserInfo, getUserInfo, clearAuthInfo, setRedirectUrl, getRedirectUrl } from './storage.js'
+import { cacheOwnReferralCode } from './share.js'
+
+// SHARE_ATTR_V1 登录成功后补报分享归因 pending（无 token 时保留的）；失败不影响登录结果
+function trackReferralAfterLogin(user) {
+  try {
+    if (user) {
+      const code = user.referral_code || user.promotion_code || user.invite_code || user.ref_code || user.referralCode
+      if (code) cacheOwnReferralCode(code)
+    }
+    const app = getApp()
+    if (app && app.trackPendingReferral) app.trackPendingReferral()
+  } catch (e) {}
+}
 
 /**
  * 检查登录状态
@@ -101,6 +114,7 @@ export async function wechatLogin() {
       app.globalData.token = res.token
       app.globalData.userInfo = res.user
       app.globalData.isPremium = res.user.member_level === 'vip'
+      trackReferralAfterLogin(res.user)
 
       return {
         success: true,
@@ -157,6 +171,8 @@ export async function guestLogin() {
       app.globalData.token = res.token
       app.globalData.userInfo = res.user
       app.globalData.isPremium = res.user.member_level === 'vip'
+
+      trackReferralAfterLogin(res.user)
 
       // 6. 判断用户模式
       const userMode = getUserMode(res.user)
@@ -230,6 +246,7 @@ export async function phoneLogin(phone, code, deviceInfo) {
       app.globalData.token = res.token
       app.globalData.userInfo = res.user
       app.globalData.isPremium = res.user.member_level === 'vip'
+      trackReferralAfterLogin(res.user)
 
       return {
         success: true,
@@ -293,6 +310,7 @@ export async function bindPhone(phone, code) {
 
       const app = getApp()
       app.globalData.userInfo = res.user
+      trackReferralAfterLogin(res.user)
 
       return {
         success: true,
@@ -375,6 +393,10 @@ export async function refreshUserInfo() {
       const app = getApp()
       app.globalData.userInfo = res.user
       app.globalData.isPremium = res.user ? res.user.member_level === 'vip' : false
+      if (res.user) {
+        const code = res.user.referral_code || res.user.promotion_code || res.user.invite_code || res.user.ref_code || res.user.referralCode
+        if (code) cacheOwnReferralCode(code)
+      }
 
       return {
         success: true,

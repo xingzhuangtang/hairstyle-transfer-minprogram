@@ -201,7 +201,7 @@ NORMAL_SERVICE_PRICING = {
     "ai_hairstyle": 88,             # AI一句话生成发型（RunningHub）
 }
 
-# 陪跑会员服务价格 (约5折优惠)
+# 陪跑会员服务价格（会员专享价）
 VIP_SERVICE_PRICING = {
     "hair_segment": 10,         # 发型分割（别名）
     "extract_hair_only": 10,    # 仅提取发型
@@ -210,13 +210,13 @@ VIP_SERVICE_PRICING = {
     "sketch": 46,               # 素描（别名）
     "sketch_only": 46,          # 单独素描
     "combined": 46,             # 综合处理 (发型迁移 + 素描)
-    "face_merge_step": 20,      # 分步模式第1步（会员约50%）（别名）
+    "face_merge_step": 20,      # 分步模式第1步（会员专享价）（别名）
     "step1_migrate": 20,        # 分步模式第 1 步
-    "sketch_step": 46,          # 分步模式第2步（会员约50%）（别名）
+    "sketch_step": 46,          # 分步模式第2步（会员专享价）（别名）
     "step2_sketch": 46,         # 分步模式第 2 步
     "drawing_video": 100,       # 手绘视频（帧合成）
     "drawing_video_creative": 600,  # AI短剧主角（DashScope）
-    "ai_hairstyle": 46,             # AI一句话生成发型（约5折）
+    "ai_hairstyle": 46,             # AI一句话生成发型（会员专享价）
 }
 
 # 统一收费规则引用 (根据用户类型动态选择)
@@ -236,7 +236,7 @@ MEMBER_CONFIG = {
         "duration_days": 365,           # 365 天
         "purchase_bonus": {"comb_hairs": 1000},  # 购买/续费即赠
         "privileges": {
-            "service_discount": 0.5,           # 50% 折扣
+            "pricing_mode": "member_price_list",  # OLD_COPY_FIX_V1: 会员按专享价目表计价，不按折扣率算价
             "history_retention_days": 45,      # 历史记录保留
             "auto_downgrade": True             # 到期自动降级为 normal
         }
@@ -259,9 +259,7 @@ NEW_USER_BONUS = {
 # ============================================
 
 AUTO_GIFT_CONFIG = {
-    "check_after_hours": 4,        # 已停用：不再自动赠送
     "max_gifts_per_year": 0,       # 年度上限 0 次（取消自动赠送）
-    "cooldown_hours": 4,           # 已停用
     "normal_user_bonus": 0,        # 普通用户不再自动赠送
     "vip_user_bonus": 0,           # 陪跑会员不再自动赠送
 }
@@ -274,7 +272,6 @@ AUTO_GIFT_CONFIG = {
 GUEST_MODE_CONFIG = {
     "initial_bonus": 176,           # 游客首次赠送梳子发丝（约 2 次 AI 生成）
     "auto_renew_bonus": 0,          # 取消续赠
-    "check_after_hours": 4,         # 已停用
     "max_bonus_per_year": 1,        # 年度上限 1 次（仅首次赠送，取消续赠）
     "registration_bonus": 264,      # 注册赠送梳子发丝（约 3 次 AI 生成）
     "bonus_valid_hours": 168,       # 游客赠送有效期 7 天
@@ -282,16 +279,37 @@ GUEST_MODE_CONFIG = {
 
 
 # ============================================
-# 开发者测试账号配置
+# 开发者 / 实验账号配置（EXPERIMENT_V1 / DEV_GRANT_V1）
 # ============================================
-# 从环境变量读取开发者模式开关和开发者账号，未配置则禁用（功能默认禁用）
-# 本地开发时可在 .env 中设置：DEVELOPER_MODE_ENABLED=true, DEVELOPER_ACCOUNTS=5,7
-# 优先级：.env > debug_config.py（生产环境 .env 是权威配置源）
+# 纯环境变量，默认全部关闭；已移除 debug_config.py fallback：
+# 生产即使误部署 debug_config.py 也不会被读取，开关关就是关。
+# 本地开发在 backend/.env（或启动环境）设置，例如：
+#   DEVELOPER_MODE_ENABLED=true
+#   DEVELOPER_ACCOUNTS=<开发者user_id，逗号分隔>
+#   EXPERIMENT_MODE_ENABLED=true
+#   EXPERIMENT_USER_IDS=<实验账号user_id，逗号分隔>
+# 生产：不设或设为 false，并重启后端；实验接口随即 404、前端入口消失。
+def _parse_id_list(raw):
+    ids = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.append(int(part))
+        except ValueError:
+            print(f"EXPERIMENT_V1 配置警告: 忽略非数字账号ID {part!r}", flush=True)
+    return ids
+
+
 DEVELOPER_MODE_ENABLED = os.getenv("DEVELOPER_MODE_ENABLED", "False").lower() == "true"
-DEVELOPER_ACCOUNTS = [int(x.strip()) for x in os.getenv("DEVELOPER_ACCOUNTS", "").split(",") if x.strip()]
-if not DEVELOPER_MODE_ENABLED or not DEVELOPER_ACCOUNTS:
-    try:
-        # fallback 到本地 debug_config.py（仅开发环境使用）
-        from debug_config import DEVELOPER_MODE_ENABLED, DEVELOPER_ACCOUNTS
-    except ImportError:
-        pass
+DEVELOPER_ACCOUNTS = _parse_id_list(os.getenv("DEVELOPER_ACCOUNTS", ""))
+EXPERIMENT_MODE_ENABLED = os.getenv("EXPERIMENT_MODE_ENABLED", "False").lower() == "true"
+EXPERIMENT_USER_IDS = _parse_id_list(os.getenv("EXPERIMENT_USER_IDS", ""))
+print(
+    "EXPERIMENT_V1 config developer_enabled=%s developer_count=%d "
+    "experiment_enabled=%s experiment_count=%d" % (
+        DEVELOPER_MODE_ENABLED, len(DEVELOPER_ACCOUNTS),
+        EXPERIMENT_MODE_ENABLED, len(EXPERIMENT_USER_IDS)),
+    flush=True,
+)

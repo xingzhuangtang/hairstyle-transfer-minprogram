@@ -16,6 +16,17 @@ from models import db, User, Device
 from config import get_config
 
 
+# DEACTIVATE_FIX_V1: 注销即时拦截（is_deactivated 每次查库校验，旧 token 立即失效）
+def _deactivated_result(user):
+    print(f"DEACTIVATE_FIX_V1 已注销账号拦截: user_id={getattr(user, 'id', None)}")
+    return {"success": False, "code": "ACCOUNT_DEACTIVATED", "error": "该账号已注销，原余额和历史记录无法恢复。如需帮助请联系客服。"}
+
+
+def _deactivated_response(user):
+    print(f"DEACTIVATE_FIX_V1 已注销账号拦截(decorator): user_id={getattr(user, 'id', None)}")
+    return jsonify({"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}), 403
+
+
 class AuthService:
     """认证服务"""
 
@@ -105,6 +116,11 @@ class AuthService:
             # 查询或创建用户
             user = User.query.filter_by(openid=openid).first()
             is_new_user = False
+
+            # DEACTIVATE_FIX_V1: 已注销拦截重登，不更新资料、不发 token
+            # （注销时保留 openid 正是为了在此识别并拦截）
+            if user and user.is_deactivated:
+                return _deactivated_result(user)
 
             if not user:
                 # 首次微信登录，创建待绑定手机号的账户
@@ -244,6 +260,9 @@ class AuthService:
             )
             
             if is_developer_login and verification_code == '888888':
+                # DEACTIVATE_FIX_V1: 开发者固定验证码路径同样查注销
+                if developer_user.is_deactivated:
+                    return _deactivated_result(developer_user)
                 # 开发者账号使用固定验证码登录
                 print(f"✅ 开发者账号使用固定验证码登录: phone={phone}, user_id={developer_user.id}")
                 user = developer_user
@@ -268,11 +287,11 @@ class AuthService:
                 }
 
             else:
-                # 手机号已绑定，检查用户状态
+                # 手机号已绑定，检查用户状态（DEACTIVATE_FIX_V1）
                 if user.is_deactivated:
-                    return {"success": False, "error": "用户账号已被禁用"}
+                    return _deactivated_result(user)
 
-            # 发放新用户福利（1000 根梳子发丝）
+            # 发放新用户福利（264 根梳子发丝，PROMISE_FIX_V1）
             if is_new_user:
                 from account_service import AccountService
 
@@ -314,6 +333,11 @@ class AuthService:
             dict: {success, error}
         """
         try:
+            # DEACTIVATE_FIX_V1: 当前账号已注销不得绑手机恢复
+            current_user = User.query.get(user_id)
+            if current_user and current_user.is_deactivated:
+                return _deactivated_result(current_user)
+
             # 验证验证码
             from sms_service import SMSService
 
@@ -324,6 +348,9 @@ class AuthService:
 
             # 检查手机号是否已被绑定
             existing_user = User.query.filter_by(phone=phone).first()
+            # DEACTIVATE_FIX_V1: 目标手机号账号已注销不得绑定/恢复
+            if existing_user and existing_user.is_deactivated:
+                return _deactivated_result(existing_user)
             if existing_user and existing_user.id != user_id:
                 return {"success": False, "error": "该手机号已被其他用户绑定"}
 
@@ -332,6 +359,7 @@ class AuthService:
             if not user:
                 return {"success": False, "error": "用户不存在"}
 
+            had_phone = bool(user.phone)
             user.phone = phone
             # 游客绑定手机号后，更新用户类型为 registered，并赠送注册福利
             if user.user_type == 'guest':
@@ -343,10 +371,21 @@ class AuthService:
                     bonus_type='auto_renew',
                     is_completed=False
                 ).update({'is_completed': True})
-                
+
+            # PROMISE_FIX_V1: 首次绑定手机号完成注册，同一事务内发注册赠送 264
+            # （游客176 + 注册264 = 免费5次）。已领过则原子更新自动跳过。
+            register_bonus = 0
+            if not had_phone:
+                db.session.flush()
+                from account_service import AccountService
+                bonus_result = AccountService().register_user(user, commit=False)
+                if bonus_result.get('success'):
+                    register_bonus = bonus_result.get('bonus_hairs', 0)
+
             db.session.commit()
 
-            return {"success": True, "user": user.to_dict()}
+            return {"success": True, "user": user.to_dict(),
+                    "register_bonus": register_bonus}
 
         except Exception as e:
             print(f"❌ 绑定手机号失败：{e}")
@@ -375,11 +414,17 @@ class AuthService:
             current_user = User.query.get(user_id)
             if not current_user:
                 return {"success": False, "error": "用户不存在"}
+            # DEACTIVATE_FIX_V1: 当前账号已注销不得合并恢复
+            if current_user.is_deactivated:
+                return _deactivated_result(current_user)
 
             # 检查手机号是否已被其他用户绑定
             # 使用 no_autoflush 避免 Query-invoked autoflush 错误
             with db.session.no_autoflush:
                 existing_user = User.query.filter_by(phone=phone).first()
+            # DEACTIVATE_FIX_V1: 目标账号已注销不得合并恢复（余额/历史不转移）
+            if existing_user and existing_user.is_deactivated:
+                return _deactivated_result(existing_user)
             
             if existing_user and existing_user.id != user_id:
                 # 账号合并：将当前用户的 openid 转移到已有账号
@@ -450,6 +495,14 @@ class AuthService:
                     existing_user.unionid = saved_unionid or existing_user.unionid
                 db.session.flush()
 
+                # PROMISE_FIX_V1: 目标账号若从未领过注册赠送（如修复前注册的
+                # 老用户），在合并事务内补发 264；已领过则原子更新自动跳过。
+                register_bonus = 0
+                from account_service import AccountService
+                bonus_result = AccountService().register_user(existing_user, commit=False)
+                if bonus_result.get('success'):
+                    register_bonus = bonus_result.get('bonus_hairs', 0)
+
                 # 第四步：删除当前用户
                 db.session.delete(current_user)
                 db.session.commit()
@@ -462,10 +515,12 @@ class AuthService:
                     "success": True,
                     "user": existing_user.to_dict(),
                     "token": token,
-                    "merged": True
+                    "merged": True,
+                    "register_bonus": register_bonus
                 }
 
             # 手机号未被绑定，直接绑定到当前用户
+            had_phone = bool(current_user.phone)
             current_user.phone = phone
             # 只有 guest 用户绑定手机号时才升级为 registered 并取消未完成的游客续赠记录
             if current_user.user_type == 'guest':
@@ -476,6 +531,17 @@ class AuthService:
                     bonus_type='auto_renew',
                     is_completed=False
                 ).update({'is_completed': True})
+
+            # PROMISE_FIX_V1: 首次绑定手机号完成注册，同一事务内发注册赠送 264
+            # （游客176 + 注册264 = 免费5次）。已领过则原子更新自动跳过。
+            register_bonus = 0
+            if not had_phone:
+                db.session.flush()
+                from account_service import AccountService
+                bonus_result = AccountService().register_user(current_user, commit=False)
+                if bonus_result.get('success'):
+                    register_bonus = bonus_result.get('bonus_hairs', 0)
+
             db.session.commit()
 
             token = self.generate_token(current_user.id)
@@ -483,7 +549,8 @@ class AuthService:
                 "success": True,
                 "user": current_user.to_dict(),
                 "token": token,
-                "merged": False
+                "merged": False,
+                "register_bonus": register_bonus
             }
 
         except Exception as e:
@@ -531,6 +598,10 @@ def login_required(f):
         if not user:
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
 
+        # DEACTIVATE_FIX_V1: 已注销一律 403（生成/充值/提现均走此装饰器）
+        if user.is_deactivated:
+            return _deactivated_response(user)
+
         # 将用户存入 g 对象
         g.current_user = user
 
@@ -551,6 +622,10 @@ def vip_required(f):
         if not user:
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
 
+        # DEACTIVATE_FIX_V1
+        if user.is_deactivated:
+            return _deactivated_response(user)
+
         if not user.is_vip():
             return jsonify({"error": "此功能仅限 vip 会员使用", "code": 403}), 403
 
@@ -570,6 +645,10 @@ def optional_login(f):
     def decorated_function(*args, **kwargs):
         auth_service = AuthService()
         user = auth_service.get_current_user()
+
+        # DEACTIVATE_FIX_V1: 带 token 且已注销才 403；无 token 照常 None
+        if user and user.is_deactivated:
+            return _deactivated_response(user)
 
         # 将用户存入 g 对象（可能为 None）
         g.current_user = user
@@ -637,6 +716,10 @@ def developer_required(f):
         if not user:
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
 
+        # DEACTIVATE_FIX_V1
+        if user.is_deactivated:
+            return _deactivated_response(user)
+
         if not is_developer(user.id):
             return jsonify({"error": "此功能仅限开发者账号使用", "code": 403}), 403
 
@@ -646,3 +729,21 @@ def developer_required(f):
         return f(*args, **kwargs)
 
     return decorated_function
+
+
+# 实验账号判断（EXPERIMENT_V1）：开关开且 ID 在名单内才算实验账号
+def is_experiment_mode_enabled():
+    from config import EXPERIMENT_MODE_ENABLED
+    return EXPERIMENT_MODE_ENABLED
+
+
+def is_experiment_user(user_id=None):
+    from config import EXPERIMENT_USER_IDS
+    if not is_experiment_mode_enabled() or not EXPERIMENT_USER_IDS:
+        return False
+    if user_id is None:
+        user = AuthService().get_current_user()
+        if not user:
+            return False
+        user_id = user.id
+    return user_id in EXPERIMENT_USER_IDS

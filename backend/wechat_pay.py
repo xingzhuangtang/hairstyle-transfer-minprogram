@@ -366,7 +366,7 @@ class WeChatPayClient:
                 'error': str(e)
             }
 
-    def refund_order(self, order_no, refund_no, amount, reason='用户申请退款'):
+    def refund_order(self, order_no, refund_no, amount, reason='用户申请退款', total_amount=None):
         """
         发起退款请求 (API v3)
 
@@ -375,6 +375,8 @@ class WeChatPayClient:
             refund_no: 退款单号 (商户生成，唯一)
             amount: 退款金额（元）
             reason: 退款原因
+            total_amount: 原订单总额（元），APIv3 amount.total 必须是原订单总额，
+                不是退款额（REFUND_FIX_V1；不传时按全额退款兼容旧调用）
 
         Returns:
             dict: {
@@ -384,7 +386,11 @@ class WeChatPayClient:
             }
         """
         try:
-            refund_amount_cents = int(amount * 100)
+            refund_amount_cents = int(round(float(amount) * 100))
+            # REFUND_FIX_V1: total 写原订单总额，部分退款才不会被微信拒绝
+            total_cents = int(round(float(total_amount) * 100)) if total_amount else refund_amount_cents
+            if refund_amount_cents <= 0 or refund_amount_cents > total_cents:
+                return {'success': False, 'error': '退款金额不合法或超过原订单总额'}
 
             print(f"\n💰 发起微信退款...")
             print(f"   原订单号: {order_no}")
@@ -398,7 +404,7 @@ class WeChatPayClient:
                 reason=reason,
                 amount={
                     'refund': refund_amount_cents,
-                    'total': refund_amount_cents,
+                    'total': total_cents,
                     'currency': 'CNY'
                 }
             )

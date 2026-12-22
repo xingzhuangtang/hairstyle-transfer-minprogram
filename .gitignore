@@ -1,11 +1,24 @@
-# 敏感文件（NEVER commit）
+# 敏感文件（NEVER commit）EXPERIMENT_V1
 .env
-.env.local
+.env.*
+!.env.example
 backend/.env
 backend/certs/
 backend/private.key
 backend/debug_config.py
+debug_config.py
+**/debug_config.py
+admin_accounts.md
+**/admin_accounts.md
+*experiment_account*
+*experiment_accounts*
+实验账号信息*
+backend/experiment_*.json
+backend/experiment_*.md
+backend/experiment_*.txt
 *.pem
+*.key
+**/private.key
 
 # Python
 __pycache__/

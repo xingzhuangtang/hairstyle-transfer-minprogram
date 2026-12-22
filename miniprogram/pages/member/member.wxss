@@ -160,6 +160,7 @@
   display: block;
   color: rgba(255, 255, 255, 0.6);
   font-size: 24rpx;
+  line-height: 1.5;
 }
 
 /* 购买会员 */
@@ -211,6 +212,13 @@
 .purchase-tips text {
   color: #fff;
   font-size: 26rpx;
+  line-height: 1.5;
+  padding: 0 10rpx;
+}
+
+.purchase-card .pay-hint {
+  line-height: 1.5;
+  padding: 0 10rpx;
 }
 
 .purchase-btn {

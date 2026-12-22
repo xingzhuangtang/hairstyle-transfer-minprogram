@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from functools import wraps
 from flask import request, jsonify, g
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import Index
+from sqlalchemy import Index, UniqueConstraint
 from config import get_config
 
 
@@ -45,7 +45,9 @@ class User(db.Model):
     # 推广返佣相关字段
     cash_balance = db.Column(db.Numeric(10, 2), default=0.00, comment='存钱罐余额(元)')
     total_referral_earnings = db.Column(db.Numeric(10, 2), default=0.00, comment='累计推广收益(元)')
-    referral_code = db.Column(db.String(32), nullable=True, comment='用户专属推广码')
+    # SHARE_ATTR_V1: 推广码唯一（注销时置 None，MySQL 多 NULL 不冲突）。
+    # 存量 MySQL 模型声明不会自动建约束，先查重复再执行（见 ReferralRelation 处 SQL）。
+    referral_code = db.Column(db.String(32), unique=True, nullable=True, comment='用户专属推广码')
     referral_count = db.Column(db.Integer, default=0, comment='成功推广人数')
     # 访客模式赠送追踪
     guest_bonus_used_count = db.Column(db.Integer, default=0, comment='游客免费额度使用次数')
@@ -66,13 +68,12 @@ class User(db.Model):
         Index('idx_member_level', 'member_level'),
         Index('idx_is_deactivated', 'is_deactivated'),
         Index('idx_user_type', 'user_type'),
-        Index('idx_referral_code', 'referral_code'),
         {'comment': '用户表'}
     )
 
     def to_dict(self):
         """转换为字典"""
-        from auth import is_developer
+        from auth import is_developer, is_experiment_user
         return {
             'id': self.id,
             'openid': self.openid,
@@ -96,6 +97,8 @@ class User(db.Model):
             'registered_bonus_used_count': self.registered_bonus_used_count,
             'last_registered_bonus_time': self.last_registered_bonus_time.isoformat() if self.last_registered_bonus_time else None,
             'is_developer': is_developer(self.id),
+            'is_experiment': is_experiment_user(self.id),
+            'experiment_mode': is_experiment_user(self.id),
             'cash_balance': float(self.cash_balance),
             'total_referral_earnings': float(self.total_referral_earnings),
             'referral_code': self.referral_code,
@@ -139,7 +142,7 @@ class RechargeRecord(db.Model):
     amount = db.Column(db.Numeric(10, 2), nullable=False, comment='充值金额')
     scissor_hairs = db.Column(db.Integer, nullable=False, comment='剪刀卡槽增加头发丝')
     comb_hairs = db.Column(db.Integer, nullable=False, comment='梳子卡槽增加头发丝')
-    payment_method = db.Column(db.Enum('wechat', 'alipay', 'unionpay', 'wechat_virtual'), nullable=False, comment='支付方式')
+    payment_method = db.Column(db.Enum('wechat', 'alipay', 'unionpay', 'wechat_virtual', 'developer', 'experiment'), nullable=False, comment='支付方式(developer/experiment=免付发货,不计收入)')
     payment_status = db.Column(db.Enum('pending', 'success', 'failed', 'refunded'), default='pending', comment='支付状态')
     transaction_id = db.Column(db.String(128), nullable=True, comment='第三方交易号')
     paid_at = db.Column(db.DateTime, nullable=True, comment='支付时间')
@@ -187,7 +190,7 @@ class MemberOrder(db.Model):
     member_level = db.Column(db.String(20), nullable=False, default='vip', comment='会员等级')
     amount = db.Column(db.Numeric(10, 2), nullable=False, comment='会员费用')
     bonus_hairs = db.Column(db.Integer, default=0, comment='赠送头发丝')
-    payment_method = db.Column(db.Enum('wechat', 'alipay', 'unionpay', 'wechat_virtual'), nullable=False, comment='支付方式')
+    payment_method = db.Column(db.Enum('wechat', 'alipay', 'unionpay', 'wechat_virtual', 'developer', 'experiment'), nullable=False, comment='支付方式(developer/experiment=免付发货,不计收入)')
     payment_status = db.Column(db.Enum('pending', 'success', 'failed', 'refunded'), default='pending', comment='支付状态')
     transaction_id = db.Column(db.String(128), nullable=True, comment='第三方交易号')
     paid_at = db.Column(db.DateTime, nullable=True, comment='支付时间')
@@ -248,7 +251,17 @@ class ConsumptionRecord(db.Model):
     user = db.relationship('User', backref=db.backref('consumption_records', lazy=True))
 
     # 索引
+    # CHARGE_ATOMIC_V1: 同一用户同一任务同一服务只允许一条消费记录，
+    # 扣费幂等靠它在并发下成立（task_id 本表为 NOT NULL，无 NULL 多行问题）。
+    # 存量 MySQL 模型声明不会自动建约束，部署时先查/清重复再执行：
+    #   SELECT user_id, task_id, service_type, COUNT(*) c FROM consumption_records
+    #     GROUP BY user_id, task_id, service_type HAVING c > 1;
+    #   -- 有重复先人工核对保留哪条（通常保留最早 success），删/改其余后再加约束
+    #   ALTER TABLE consumption_records
+    #     ADD UNIQUE KEY uq_consumption_user_task_service (user_id, task_id, service_type);
     __table_args__ = (
+        UniqueConstraint('user_id', 'task_id', 'service_type',
+                         name='uq_consumption_user_task_service'),
         Index('idx_user_id', 'user_id'),
         Index('idx_task_id', 'task_id'),
         Index('idx_created_at', 'created_at'),
@@ -653,7 +666,21 @@ class ReferralRelation(db.Model):
     referrer = db.relationship('User', foreign_keys=[referrer_id], backref=db.backref('referrals_made', lazy='dynamic'))
     referee = db.relationship('User', foreign_keys=[referee_id], backref=db.backref('referrals_received', lazy='dynamic'))
 
+    # SHARE_ATTR_V1: 一个被推广人只能有一个上级，并发双绑靠唯一约束兜底
+    # （migrate_referral_feature.py 建表时已有 uk_referee_id；若存量表是
+    # create_all 建的则没有）。存量 MySQL 先确认/查重复再执行：
+    #   SHOW INDEX FROM referral_relations WHERE Key_name = 'uk_referee_id';
+    #   SELECT referee_id, COUNT(*) c FROM referral_relations
+    #     GROUP BY referee_id HAVING c > 1;
+    #   -- 有重复先人工核对保留最早一条，删其余后再加约束
+    #   ALTER TABLE referral_relations ADD UNIQUE KEY uk_referee_id (referee_id);
+    # 推广码同理（先查重复，注销置空的不算）：
+    #   SELECT referral_code, COUNT(*) c FROM users
+    #     WHERE referral_code IS NOT NULL
+    #     GROUP BY referral_code HAVING c > 1;
+    #   ALTER TABLE users ADD UNIQUE KEY uk_referral_code (referral_code);
     __table_args__ = (
+        UniqueConstraint('referee_id', name='uk_referee_id'),
         Index('idx_referrer_id', 'referrer_id'),
         Index('idx_scene', 'scene'),
         Index('idx_status', 'status'),
@@ -786,7 +813,23 @@ class RefundApplication(db.Model):
     reason = db.Column(db.Text, nullable=False, comment='退款原因')
     consumption_summary = db.Column(db.JSON, nullable=True, comment='消费使用情况摘要')
     suggestions = db.Column(db.Text, nullable=True, comment='对本项目的建议')
-    status = db.Column(db.Enum('pending', 'approved', 'rejected'), default='pending', comment='审批状态')
+    # REFUND_FIX_V1: status 加 processing/failed/manual，新增订单绑定与实际退款字段。
+    # 存量 MySQL 部署前必须先执行（未执行不要重启后端）：
+    #   ALTER TABLE refund_applications
+    #     MODIFY status ENUM('pending','approved','rejected','processing','failed','manual') DEFAULT 'pending',
+    #     ADD COLUMN order_id BIGINT NULL COMMENT '绑定订单ID',
+    #     ADD COLUMN order_no VARCHAR(64) NULL COMMENT '绑定订单号',
+    #     ADD COLUMN actual_refund_amount DECIMAL(10,2) NULL COMMENT '实际退款金额',
+    #     ADD COLUMN hairs_deducted INT DEFAULT 0 COMMENT '已扣回发丝',
+    #     ADD COLUMN refund_no VARCHAR(64) NULL COMMENT '退款单号(申请ID派生)',
+    #     ADD UNIQUE KEY uq_refund_no (refund_no),
+    #     ADD INDEX idx_refund_order (order_id, refund_type);
+    status = db.Column(db.Enum('pending', 'approved', 'rejected', 'processing', 'failed', 'manual'), default='pending', comment='审批状态')
+    order_id = db.Column(db.BigInteger, nullable=True, comment='绑定订单ID')
+    order_no = db.Column(db.String(64), nullable=True, comment='绑定订单号')
+    actual_refund_amount = db.Column(db.Numeric(10, 2), nullable=True, comment='实际退款金额')
+    hairs_deducted = db.Column(db.Integer, default=0, comment='已扣回发丝')
+    refund_no = db.Column(db.String(64), unique=True, nullable=True, comment='退款单号(申请ID派生)')
     approved_by = db.Column(db.BigInteger, nullable=True, comment='审批人ID')
     approved_at = db.Column(db.DateTime, nullable=True, comment='审批时间')
     rejection_reason = db.Column(db.Text, nullable=True, comment='拒绝原因')
@@ -814,6 +857,11 @@ class RefundApplication(db.Model):
             'consumption_summary': self.consumption_summary,
             'suggestions': self.suggestions,
             'status': self.status,
+            'order_id': self.order_id,
+            'order_no': self.order_no,
+            'actual_refund_amount': float(self.actual_refund_amount) if self.actual_refund_amount is not None else None,
+            'hairs_deducted': self.hairs_deducted or 0,
+            'refund_no': self.refund_no,
             'approved_by': self.approved_by,
             'approved_at': self.approved_at.isoformat() if self.approved_at else None,
             'rejection_reason': self.rejection_reason,
@@ -895,6 +943,8 @@ class UserHairstyleSuggestion(db.Model):
 
 
 # ==================== 认证服务 ====================
+# DEACTIVATE_FIX_V1: 以下 AuthService/login_required/developer_required 为死代码，
+# 现行实现以 auth.py 为准；仍同步注销拦截，防止被误 import 后绕过。
 
 class AuthService:
     """认证服务"""
@@ -970,6 +1020,12 @@ class AuthService:
         # 查找用户
         user = User.query.filter_by(openid=openid).first()
 
+        # DEACTIVATE_FIX_V1: 死代码同步拦截已注销重登
+        if user and user.is_deactivated:
+            print(f"DEACTIVATE_FIX_V1 models死代码拦截已注销: user_id={user.id}")
+            return None, {"error": "该账号已注销，原余额和历史记录无法恢复。如需帮助请联系客服。",
+                          "code": "ACCOUNT_DEACTIVATED"}
+
         if user:
             # 老用户
             is_new_user = False
@@ -1036,9 +1092,10 @@ def login_required(f):
         if not user:
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
 
-        # 检查是否注销
+        # 检查是否注销（DEACTIVATE_FIX_V1: code 与 auth.py 统一）
         if user.is_deactivated:
-            return jsonify({"error": "账号已注销", "code": 403}), 403
+            print(f"DEACTIVATE_FIX_V1 models死代码login_required拦截: user_id={user.id}")
+            return jsonify({"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}), 403
 
         g.current_user = user
         return f(*args, **kwargs)
@@ -1114,6 +1171,11 @@ def developer_required(f):
         if not user:
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
 
+        # DEACTIVATE_FIX_V1: 死代码同步注销拦截
+        if user.is_deactivated:
+            print(f"DEACTIVATE_FIX_V1 models死代码developer_required拦截: user_id={user.id}")
+            return jsonify({"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}), 403
+
         if not is_developer(user.id):
             return jsonify({"error": "此功能仅限开发者账号使用", "code": 403}), 403
 
@@ -1121,3 +1183,21 @@ def developer_required(f):
         return f(*args, **kwargs)
 
     return decorated_function
+
+
+# 实验账号权限（EXPERIMENT_V1，与 auth.py 同口径）
+def is_experiment_mode_enabled():
+    from config import EXPERIMENT_MODE_ENABLED
+    return EXPERIMENT_MODE_ENABLED
+
+
+def is_experiment_user(user_id=None):
+    from config import EXPERIMENT_USER_IDS
+    if not is_experiment_mode_enabled() or not EXPERIMENT_USER_IDS:
+        return False
+    if user_id is None:
+        user = AuthService().get_current_user()
+        if not user:
+            return False
+        user_id = user.id
+    return user_id in EXPERIMENT_USER_IDS

@@ -1,20 +1,49 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-退款业务服务
-处理退款申请创建、审批、token 生成/验证、退款执行
+退款业务服务 REFUND_FIX_V1
+
+安全口径（2026-12-22 退款修复）：
+- 审批只能由管理员 POST 接口显式 action=approve/reject 触发，旧 GET 链接不再执行。
+- 申请必须绑定真实订单（order_id 指定或服务端绑定最近一笔可退订单），
+  可退额 = min(申请额, 订单实付 - 已退累计) 再按已消耗发丝折算扣减，
+  会员封顶订单实付且 <=99 元、剩余天数封顶 365。
+- 通道分流：普通 wechat 走 APIv3（total=原订单总额）；wechat_virtual /
+  alipay / unionpay / MANUAL_FIX 手动单无自动退款通道，申请置 manual 转人工，
+  不假装成功；developer/experiment/0 元订单直接拒绝。
+- 执行顺序：原子抢占 processing -> 先扣回发丝/取消会员并落快照 -> 调微信退款
+  -> 成功收尾；微信失败回滚扣回并置 failed（可重试审批）。
+- refund_no 由申请 id 派生落库，重复审批幂等。
+
+依赖 ALTER（refund_applications 新增 order_id/order_no/actual_refund_amount/
+hairs_deducted/refund_no，status 枚举加 processing/failed/manual），
+见 models.RefundApplication 注释。未执行 ALTER 前不要重启后端。
 """
 
 import hmac
 import hashlib
 import base64
 import time
-import uuid
 import logging
+import math
 from datetime import datetime
 
 from app import db
 from config import get_config
+
+logger = logging.getLogger('refund')
+
+# 无自动退款通道、需人工处理的支付方式
+MANUAL_PAYMENT_METHODS = ('wechat_virtual', 'alipay', 'unionpay')
+# 免付/测试订单，禁止进退款链
+BLOCKED_PAYMENT_METHODS = ('developer', 'experiment')
+HAIR_CASH_RATE = 0.01  # 0.01 元/发丝（既有口径，不改定价）
+MEMBER_PRICE_CAP = 99.0
+MEMBER_DAYS_CAP = 365
+
+
+def _floor_cent(amount):
+    return math.floor(float(amount) * 100 + 1e-9) / 100.0
 
 
 class RefundService:
@@ -23,713 +52,531 @@ class RefundService:
     def __init__(self):
         self.config = get_config()
 
+    # ---------- 旧审批 token（保留兼容，REFUND_FIX_V1 后不再用于执行审批） ----------
     @staticmethod
     def generate_approval_token(application_id):
-        """
-        生成 HMAC-SHA256 签名的审批 token
-
-        Args:
-            application_id: 退款申请 ID
-
-        Returns:
-            str: URL-safe base64 编码的 token
-        """
         config = get_config()
         secret_key = config.JWT_SECRET_KEY
         timestamp = str(int(time.time()))
         message = f"{application_id}:{timestamp}"
-
         signature = hmac.new(
-            secret_key.encode('utf-8'),
-            message.encode('utf-8'),
-            hashlib.sha256
+            secret_key.encode('utf-8'), message.encode('utf-8'), hashlib.sha256
         ).hexdigest()
-
         raw = f"{application_id}:{timestamp}:{signature}"
         return base64.urlsafe_b64encode(raw.encode()).decode()
 
     @staticmethod
     def verify_approval_token(token, max_age=86400):
-        """
-        验证审批 token
-
-        Args:
-            token: 审批 token
-            max_age: 最大有效时间（秒），默认 24 小时
-
-        Returns:
-            tuple: (application_id, error)
-        """
         try:
             config = get_config()
             secret_key = config.JWT_SECRET_KEY
-
             raw = base64.urlsafe_b64decode(token.encode()).decode()
             parts = raw.split(':')
             if len(parts) != 3:
                 return None, 'Invalid token format'
-
             application_id, timestamp, signature = parts
-
-            # 检查过期
             if int(time.time()) - int(timestamp) > max_age:
                 return None, 'Token expired'
-
-            # 验证签名
             message = f"{application_id}:{timestamp}"
             expected = hmac.new(
-                secret_key.encode('utf-8'),
-                message.encode('utf-8'),
-                hashlib.sha256
+                secret_key.encode('utf-8'), message.encode('utf-8'), hashlib.sha256
             ).hexdigest()
-
-            if signature != expected:
+            if not hmac.compare_digest(signature, expected):
                 return None, 'Invalid signature'
-
             return int(application_id), None
         except Exception as e:
             return None, f'Token decode failed: {str(e)}'
 
-    def generate_consumption_summary(self, user):
+    # ---------- 订单绑定与核算 ----------
+    @staticmethod
+    def already_refunded_amount(order, refund_type, exclude_application_id=None):
+        """该订单已退累计（approved/processing 申请的实际退款额之和，
+        订单已标 refunded 且无申请记录时用订单 refund_amount 兜底）。"""
+        from models import RefundApplication
+        query = db.session.query(
+            db.func.coalesce(db.func.sum(RefundApplication.actual_refund_amount), 0)
+        ).filter(
+            RefundApplication.order_id == order.id,
+            RefundApplication.refund_type == refund_type,
+            RefundApplication.status.in_(('approved', 'processing')),
+        )
+        if exclude_application_id:
+            query = query.filter(RefundApplication.id != exclude_application_id)
+        total = query.scalar() or 0
+        total = float(total)
+        if total <= 0 and order.payment_status == 'refunded':
+            total = float(order.refund_amount or order.amount or 0)
+        return round(total, 2)
+
+    def _bind_order(self, user, refund_type, order_id=None):
+        """绑定可退订单。返回 (order, error_dict_or_None, manual_reason_or_None)"""
+        from models import RechargeRecord, MemberOrder
+        model = RechargeRecord if refund_type == 'recharge' else MemberOrder
+        if order_id:
+            order = model.query.filter_by(id=order_id, user_id=user.id).first()
+            if not order:
+                return None, {'success': False, 'error': '指定的订单不存在或不属于当前用户'}, None
+        else:
+            order = model.query.filter_by(
+                user_id=user.id, payment_status='success'
+            ).order_by(model.created_at.desc()).first()
+            if not order:
+                label = '充值' if refund_type == 'recharge' else '会员'
+                return None, {'success': False, 'error': f'没有可退款的{label}订单'}, None
+
+        if order.payment_status == 'refunded':
+            # 部分退款后订单仍为 success；标 refunded 说明已全额退完
+            return None, {'success': False, 'error': '该订单已退款，不能重复申请'}, None
+        if order.payment_status != 'success':
+            return None, {'success': False, 'error': f'订单状态不可退款: {order.payment_status}'}, None
+        if float(order.amount or 0) <= 0:
+            return None, {'success': False, 'error': '该订单金额为 0（测试/免付订单），不可退款'}, None
+        if order.payment_method in BLOCKED_PAYMENT_METHODS:
+            return None, {'success': False, 'error': '该订单为开发者/实验免付订单，不可退款'}, None
+
+        manual_reason = None
+        if order.payment_method in MANUAL_PAYMENT_METHODS:
+            manual_reason = (
+                '虚拟支付订单暂不支持自动退款，已转人工处理，请联系客服人工退款'
+                if order.payment_method == 'wechat_virtual'
+                else f'{order.payment_method} 订单暂不支持自动退款，已转人工处理，请联系客服'
+            )
+        elif order.payment_method != 'wechat':
+            manual_reason = '该支付方式暂不支持自动退款，已转人工处理，请联系客服'
+        elif order.transaction_id and str(order.transaction_id).startswith('MANUAL_FIX'):
+            manual_reason = '该订单为人工修复订单，无真实微信支付流水，已转人工处理，请联系客服'
+        return order, None, manual_reason
+
+    def quote(self, user, refund_type, refund_amount=None, order_id=None, exclude_application_id=None):
+        """服务端核算可退额（申请/计算/执行共用同一口径）。
+
+        返回 dict：success 时含 order、gross_amount（封顶后申请额）、
+        actual_refund（扣已消耗发丝折算后）、hairs_to_deduct、manual_reason 等。
         """
-        自动生成消费使用摘要
+        if refund_type not in ('recharge', 'membership'):
+            return {'success': False, 'error': '退款类型不合法'}
+        order, error, manual_reason = self._bind_order(user, refund_type, order_id)
+        if error:
+            return error
 
-        Args:
-            user: User 对象
+        order_amount = float(order.amount)
+        already = self.already_refunded_amount(order, refund_type, exclude_application_id)
+        remaining_cash = round(order_amount - already, 2)
+        if remaining_cash <= 0:
+            return {'success': False, 'error': '该订单可退金额已退完'}
 
-        Returns:
-            dict: 消费摘要
-        """
-        from models import ConsumptionRecord
-
-        total_spent = float(user.total_recharge or 0)
-        total_consumed = user.total_consumed_hairs or 0
-        remaining_hairs = (user.scissor_hairs or 0) + (user.comb_hairs or 0)
-
-        # 获取最近 10 条消费记录
-        recent = ConsumptionRecord.query.filter_by(user_id=user.id)\
-            .order_by(ConsumptionRecord.created_at.desc()).limit(10).all()
-
-        usage_history = [{
-            'service_type': r.service_type,
-            'hairs': r.hairs_consumed,
-            'date': r.created_at.isoformat()
-        } for r in recent]
-
-        return {
-            'total_spent': total_spent,
-            'remaining_hairs': remaining_hairs,
-            'scissor_hairs': user.scissor_hairs,
-            'comb_hairs': user.comb_hairs,
-            'total_consumed': total_consumed,
-            'recent_usage': usage_history
+        scissor = user.scissor_hairs or 0
+        comb = user.comb_hairs or 0
+        total_hairs = scissor + comb
+        result = {
+            'success': True,
+            'refund_type': refund_type,
+            'order': order,
+            'order_id': order.id,
+            'order_no': order.order_no,
+            'payment_method': order.payment_method,
+            'manual_reason': manual_reason,
+            'order_amount': order_amount,
+            'already_refunded': already,
+            'remaining_cash': remaining_cash,
+            'scissor_hairs': scissor,
+            'comb_hairs': comb,
+            'total_hairs': total_hairs,
         }
 
-    def create_application(self, user, refund_type, refund_amount, reason,
-                           applicant_name, applicant_phone, suggestions=None):
-        """
-        创建退款申请并发送企业微信通知
-
-        Args:
-            user: User 对象
-            refund_type: 'recharge' 或 'membership'
-            refund_amount: 申请退款金额
-            reason: 退款原因
-            applicant_name: 申请人姓名
-            applicant_phone: 申请人电话
-            suggestions: 建议（可选）
-
-        Returns:
-            dict: {success, application_id, error}
-        """
-        from models import RefundApplication, RechargeRecord, MemberOrder
-
-        # 验证退款金额
-        if refund_amount <= 0:
-            return {'success': False, 'error': '退款金额必须大于 0'}
-
-        if refund_type == 'membership':
-            # 会员退款最多 99 元
-            if refund_amount > 99:
-                return {'success': False, 'error': '会员退款金额不能超过 99 元'}
-
-            # 检查用户是否是会员
+        if refund_type == 'recharge':
+            requested = float(refund_amount) if refund_amount else remaining_cash
+            if requested <= 0:
+                return {'success': False, 'error': '退款金额必须大于 0'}
+            gross = _floor_cent(min(requested, remaining_cash))
+            # 按比例应扣回剪刀发丝（梳子为赠送不扣，既有口径）
+            ratio = gross / order_amount if order_amount > 0 else 0
+            need_scissor = int((order.scissor_hairs or 0) * ratio)
+            missing = max(0, need_scissor - scissor)
+            cash_deduction = round(missing * HAIR_CASH_RATE, 2)
+            actual = _floor_cent(max(0.0, gross - cash_deduction))
+            result.update({
+                'charge_amount': order_amount,
+                'charge_hairs': (order.scissor_hairs or 0) + (order.comb_hairs or 0),
+                'refund_amount_requested': gross,
+                'gross_amount': gross,
+                'hairs_to_deduct': need_scissor,
+                'deduct_scissor': min(scissor, need_scissor),
+                'deduct_comb': 0,
+                'hairs_sufficient': missing == 0,
+                'missing_hairs': missing,
+                'cash_deduction': cash_deduction,
+                'actual_refund': actual,
+            })
+        else:
             if user.member_level != 'vip' or not user.member_expire_at:
                 return {'success': False, 'error': '当前非会员状态，无法申请会员退款'}
-
-            # 检查会员是否已过期
             if user.member_expire_at < datetime.now():
                 return {'success': False, 'error': '会员已过期，无法申请退款'}
+            remaining_days = min(
+                MEMBER_DAYS_CAP,
+                max(0, (user.member_expire_at - datetime.now()).days),
+            )
+            # 封顶订单实付且 <=99，剩余天数封顶 365，杜绝重算 >99
+            price_cap = min(order_amount, MEMBER_PRICE_CAP, remaining_cash)
+            calculated = _floor_cent(price_cap * remaining_days / MEMBER_DAYS_CAP)
+            requested = float(refund_amount) if refund_amount else calculated
+            gross = _floor_cent(min(requested, calculated)) if requested > 0 else calculated
+            need_hairs = int(order.bonus_hairs or 1000)
+            missing = max(0, need_hairs - total_hairs)
+            cash_deduction = round(missing * HAIR_CASH_RATE, 2)
+            actual = _floor_cent(max(0.0, gross - cash_deduction))
+            # 梳子优先扣回（会员赠送发丝进梳子槽），不足扣剪刀
+            deduct_comb = min(comb, need_hairs)
+            deduct_scissor = min(scissor, need_hairs - deduct_comb)
+            result.update({
+                'member_price': price_cap,
+                'remaining_days': remaining_days,
+                'refund_amount_requested': gross,
+                'gross_amount': gross,
+                'hairs_to_deduct': need_hairs,
+                'deduct_scissor': deduct_scissor,
+                'deduct_comb': deduct_comb,
+                'hairs_sufficient': missing == 0,
+                'missing_hairs': missing,
+                'cash_deduction': cash_deduction,
+                'actual_refund': actual,
+            })
 
-        elif refund_type == 'recharge':
-            # 检查是否有成功的充值订单
-            order = RechargeRecord.query.filter_by(
-                user_id=user.id, payment_status='success'
-            ).first()
-            if not order:
-                return {'success': False, 'error': '没有可退款的充值订单'}
+        if result['actual_refund'] <= 0:
+            return {
+                'success': False,
+                'error': '发丝已消耗折算后可退金额为 0，无法申请退款',
+                'calculation': {k: v for k, v in result.items() if k != 'order'},
+            }
+        return result
 
-        # 检查是否有待处理的申请
-        pending = RefundApplication.query.filter_by(
-            user_id=user.id, status='pending'
+    def generate_consumption_summary(self, user):
+        from models import ConsumptionRecord
+        recent = ConsumptionRecord.query.filter_by(user_id=user.id) \
+            .order_by(ConsumptionRecord.created_at.desc()).limit(10).all()
+        return {
+            'total_spent': float(user.total_recharge or 0),
+            'remaining_hairs': (user.scissor_hairs or 0) + (user.comb_hairs or 0),
+            'scissor_hairs': user.scissor_hairs,
+            'comb_hairs': user.comb_hairs,
+            'total_consumed': user.total_consumed_hairs or 0,
+            'recent_usage': [{
+                'service_type': r.service_type,
+                'hairs': r.hairs_consumed,
+                'date': r.created_at.isoformat(),
+            } for r in recent],
+        }
+
+    # ---------- 创建申请 ----------
+    def create_application(self, user, refund_type, refund_amount, reason,
+                           applicant_name, applicant_phone, suggestions=None,
+                           order_id=None):
+        from models import RefundApplication
+
+        if not getattr(user, 'refund_enabled', False):
+            return {'success': False, 'error': '退款申请权限未开通，请联系客服'}
+
+        pending = RefundApplication.query.filter(
+            RefundApplication.user_id == user.id,
+            RefundApplication.status.in_(('pending', 'processing', 'manual')),
         ).first()
         if pending:
             return {'success': False, 'error': '您已有待处理的退款申请，请耐心等待审批'}
 
-        # 生成消费摘要
-        consumption_summary = self.generate_consumption_summary(user)
+        q = self.quote(user, refund_type, refund_amount, order_id=order_id)
+        if not q['success']:
+            return {'success': False, 'error': q['error']}
 
-        # 创建申请
+        summary = self.generate_consumption_summary(user)
+        summary['refund_fix_v1'] = {
+            'order_id': q['order_id'],
+            'order_no': q['order_no'],
+            'payment_method': q['payment_method'],
+            'gross_amount': q['gross_amount'],
+            'actual_refund': q['actual_refund'],
+            'manual_reason': q['manual_reason'],
+        }
         application = RefundApplication(
             user_id=user.id,
             applicant_name=applicant_name,
             applicant_phone=applicant_phone,
             applicant_wechat_id=user.openid or '',
             refund_type=refund_type,
-            refund_amount=refund_amount,
+            refund_amount=q['gross_amount'],
             reason=reason,
-            consumption_summary=consumption_summary,
-            suggestions=suggestions
+            consumption_summary=summary,
+            suggestions=suggestions,
+            status='manual' if q['manual_reason'] else 'pending',
+            order_id=q['order_id'],
+            order_no=q['order_no'],
+            actual_refund_amount=q['actual_refund'],
+            hairs_deducted=0,
         )
         db.session.add(application)
+        db.session.flush()
+        application.refund_no = f"RF{application.id:08d}"
         db.session.commit()
+        logger.info(
+            f"[REFUND_FIX_V1] 申请创建 id={application.id} user={user.id} "
+            f"type={refund_type} order_no={q['order_no']} gross={q['gross_amount']} "
+            f"actual={q['actual_refund']} status={application.status}"
+        )
 
-        # 发送企业微信通知（附带核算清单）
         try:
-            approval_token = self.generate_approval_token(application.id)
             from refund_notifier import RefundNotifier
-            notifier = RefundNotifier()
-            
-            # 计算核算清单
-            calculation = self._calculate_refund_detail(user, refund_type, refund_amount)
-            
-            # 发送带核算清单的审批通知
-            notifier.send_approval_notification_with_calculation(application, approval_token, calculation)
+            calculation = {k: v for k, v in q.items() if k != 'order'}
+            RefundNotifier().send_approval_notification_with_calculation(
+                application, None, calculation)
         except Exception as e:
             print(f"⚠️  发送企业微信通知失败: {e}")
-            # 通知失败不影响申请创建
 
-        return {'success': True, 'application_id': application.id}
-
-    def _calculate_refund_detail(self, user, refund_type, refund_amount):
-        """
-        计算退款核算详情（内部方法）
-        
-        Args:
-            user: User 对象
-            refund_type: 退款类型
-            refund_amount: 退款金额
-            
-        Returns:
-            dict: 核算清单数据
-        """
-        from models import RechargeRecord
-        
-        total_hairs = (user.scissor_hairs or 0) + (user.comb_hairs or 0)
-        calculation = {
-            'refund_type': refund_type,
-            'total_hairs': total_hairs,
-            'scissor_hairs': user.scissor_hairs or 0,
-            'comb_hairs': user.comb_hairs or 0
+        return {
+            'success': True,
+            'application_id': application.id,
+            'status': application.status,
+            'manual': bool(q['manual_reason']),
+            'message': q['manual_reason'] or '申请提交成功，请等待管理员审批',
+            'refund_amount': q['gross_amount'],
+            'actual_refund': q['actual_refund'],
+            'order_id': q['order_id'],
         }
-        
-        if refund_type == 'recharge':
-            order = RechargeRecord.query.filter_by(
-                user_id=user.id, payment_status='success'
-            ).order_by(RechargeRecord.created_at.desc()).first()
 
-            if order:
-                # 梳子卡槽发丝是赠送的，退款时只扣回剪刀卡槽发丝
-                refund_ratio = float(refund_amount) / float(order.amount)
-                need_scissor = int(order.scissor_hairs * refund_ratio)
-                hairs_to_deduct = need_scissor
+    # ---------- 审批 ----------
+    def approve_application(self, application_id, admin_user_id=0,
+                            action=None, rejection_reason=None):
+        """显式 action 审批。action 必须为 'approve' 或 'reject'，
+        拒绝必须带原因——不再用 rejection_reason 真值猜动作。"""
+        from models import RefundApplication, User
 
-                scissor_hairs = user.scissor_hairs or 0
-                cash_deduction = 0.0
-                actual_refund = float(refund_amount)
-
-                if scissor_hairs < hairs_to_deduct:
-                    missing_hairs = hairs_to_deduct - scissor_hairs
-                    cash_deduction = round(missing_hairs * 0.01, 2)
-                    actual_refund = max(0, float(refund_amount) - cash_deduction)
-
-                calculation.update({
-                    'charge_amount': float(order.amount),
-                    'charge_hairs': order.scissor_hairs + order.comb_hairs,
-                    'refund_amount_requested': float(refund_amount),
-                    'hairs_to_deduct': hairs_to_deduct,
-                    'hairs_sufficient': scissor_hairs >= hairs_to_deduct,
-                    'missing_hairs': max(0, hairs_to_deduct - scissor_hairs),
-                    'cash_deduction': cash_deduction,
-                    'actual_refund': actual_refund
-                })
-                
-        elif refund_type == 'membership':
-            remaining_days = (user.member_expire_at - datetime.now()).days
-            calculated_refund = int(99 * remaining_days / 365 * 100) / 100
-            hairs_to_deduct = 1000
-            
-            cash_deduction = 0.0
-            actual_refund = calculated_refund
-            
-            if total_hairs < hairs_to_deduct:
-                missing_hairs = hairs_to_deduct - total_hairs
-                cash_deduction = round(missing_hairs * 0.01, 2)
-                actual_refund = max(0, calculated_refund - cash_deduction)
-            
-            calculation.update({
-                'member_price': 99,
-                'remaining_days': remaining_days,
-                'refund_amount_requested': calculated_refund,
-                'hairs_to_deduct': hairs_to_deduct,
-                'hairs_sufficient': total_hairs >= hairs_to_deduct,
-                'missing_hairs': max(0, hairs_to_deduct - total_hairs),
-                'cash_deduction': cash_deduction,
-                'actual_refund': actual_refund
-            })
-        
-        return calculation
-
-    def approve_application(self, application_id, admin_user_id=0, rejection_reason=None):
-        """
-        审批退款申请（同意或拒绝）
-
-        Args:
-            application_id: 退款申请 ID
-            admin_user_id: 审批人 ID（0 表示系统管理员）
-            rejection_reason: 拒绝原因（拒绝时必填）
-
-        Returns:
-            dict: {success, status, error}
-        """
-        from models import RefundApplication, RechargeRecord, MemberOrder, User
-        from payment_service import WeChatPayService, PaymentService
+        if action not in ('approve', 'reject'):
+            return {'success': False, 'error': '审批动作不合法，必须显式传 action=approve/reject'}
+        if action == 'reject' and not (rejection_reason and str(rejection_reason).strip()):
+            return {'success': False, 'error': '拒绝退款必须填写拒绝原因'}
 
         application = RefundApplication.query.get(application_id)
         if not application:
             return {'success': False, 'error': '申请不存在'}
-
-        if application.status != 'pending':
-            return {'success': False, 'error': f'申请状态已为 {application.status}，无法重复审批'}
+        if application.status == 'approved':
+            return {'success': True, 'status': 'approved', 'already_processed': True,
+                    'refund_no': application.refund_no,
+                    'actual_refund': float(application.actual_refund_amount or 0)}
+        if application.status == 'rejected':
+            return {'success': True, 'status': 'rejected', 'already_processed': True}
+        if application.status == 'processing':
+            return {'success': False, 'error': '该申请正在处理中，请勿重复审批'}
 
         user = User.query.get(application.user_id)
         if not user:
             return {'success': False, 'error': '用户不存在'}
 
-        if rejection_reason:
-            # 拒绝
-            application.status = 'rejected'
-            application.rejection_reason = rejection_reason
-            application.approved_by = admin_user_id
-            application.approved_at = datetime.now()
+        if action == 'reject':
+            claimed = db.session.query(RefundApplication).filter(
+                RefundApplication.id == application_id,
+                RefundApplication.status.in_(('pending', 'manual', 'failed')),
+            ).update({
+                RefundApplication.status: 'rejected',
+                RefundApplication.rejection_reason: str(rejection_reason).strip(),
+                RefundApplication.approved_by: admin_user_id,
+                RefundApplication.approved_at: datetime.now(),
+            }, synchronize_session=False)
             db.session.commit()
-
+            if not claimed:
+                return {'success': False, 'error': '申请状态已变更，无法重复审批'}
+            logger.info(f"[REFUND_FIX_V1] 申请拒绝 id={application_id} by={admin_user_id}")
             return {'success': True, 'status': 'rejected'}
 
-        # 同意 - 执行退款
-        if application.refund_type == 'recharge':
-            return self._process_recharge_refund(application, user)
-        elif application.refund_type == 'membership':
-            return self._process_membership_refund(application, user)
-        else:
-            return {'success': False, 'error': f'未知退款类型: {application.refund_type}'}
+        # approve：manual 申请不能自动执行（无自动通道），保持 manual 转人工
+        if application.status == 'manual':
+            return {'success': False, 'status': 'manual',
+                    'error': '该订单无自动退款通道（虚拟支付/手动单等），需人工退款后在后台核对，不能自动审批执行'}
 
-    def _process_recharge_refund(self, application, user):
-        """处理充值退款（带重试机制）"""
-        from models import RechargeRecord
+        # 原子抢占，防并发双退
+        claimed = db.session.query(RefundApplication).filter(
+            RefundApplication.id == application_id,
+            RefundApplication.status.in_(('pending', 'failed')),
+        ).update({
+            RefundApplication.status: 'processing',
+            RefundApplication.approved_by: admin_user_id,
+        }, synchronize_session=False)
+        db.session.commit()
+        if not claimed:
+            return {'success': False, 'error': '申请状态已变更，无法重复审批'}
+        db.session.expire_all()
+        application = RefundApplication.query.get(application_id)
+        user = User.query.get(application.user_id)
+        return self._execute_refund(application, user, admin_user_id)
+
+    def _restore_snapshot(self, application, user, snapshot):
+        """微信退款失败时回滚先扣的发丝/会员。"""
+        user.scissor_hairs = (user.scissor_hairs or 0) + int(snapshot.get('deduct_scissor') or 0)
+        user.comb_hairs = (user.comb_hairs or 0) + int(snapshot.get('deduct_comb') or 0)
+        if snapshot.get('member_level'):
+            user.member_level = snapshot['member_level']
+            expire = snapshot.get('member_expire_at')
+            user.member_expire_at = datetime.fromisoformat(expire) if expire else None
+        application.hairs_deducted = 0
+
+    def _execute_refund(self, application, user, admin_user_id):
+        """已抢占 processing 后执行：复核订单/金额 -> 先扣回 -> 微信退款 -> 收尾/回滚。"""
         from payment_service import WeChatPayService
 
-        refund_logger = logging.getLogger('refund')
-
-        # 找到最近的成功充值订单
-        order = RechargeRecord.query.filter_by(
-            user_id=user.id, payment_status='success'
-        ).order_by(RechargeRecord.created_at.desc()).first()
-
-        if not order:
-            return {'success': False, 'error': '找不到可退款的充值订单'}
-
-        # 检查是否是手动修复的订单（没有真实微信支付）
-        is_manual_order = order.transaction_id and order.transaction_id.startswith('MANUAL_FIX')
-
-        if is_manual_order:
-            # 手动订单：跳过微信退款，直接在系统内标记
-            refund_logger.info(
-                f"[REFUND] 手动订单跳过微信退款: order_no={order.order_no}, "
-                f"transaction_id={order.transaction_id}"
-            )
-
-            # 更新订单状态
-            order.payment_status = 'refunded'
-            order.refund_amount = float(application.refund_amount)
-            order.refunded_at = datetime.now()
-
-            # 更新申请状态
-            application.status = 'approved'
-            application.approved_at = datetime.now()
+        # 执行时按绑定订单复核（存量申请无 order_id 时绑定最近一笔并落库）
+        q = self.quote(user, application.refund_type,
+                       float(application.refund_amount or 0),
+                       order_id=application.order_id, exclude_application_id=application.id)
+        if not q['success']:
+            application.status = 'failed'
+            self._merge_summary(application, {'execute_error': q['error']})
             db.session.commit()
+            logger.warning(f"[REFUND_FIX_V1] 执行复核失败 id={application.id}: {q['error']}")
+            return {'success': False, 'status': 'failed', 'error': q['error']}
 
-            # 扣回发丝
-            self._deduct_hairs_on_refund(user, application)
+        if q['manual_reason']:
+            application.status = 'manual'
+            application.order_id = q['order_id']
+            application.order_no = q['order_no']
+            application.actual_refund_amount = q['actual_refund']
+            self._merge_summary(application, {'manual_reason': q['manual_reason']})
+            db.session.commit()
+            logger.info(f"[REFUND_FIX_V1] 转人工 id={application.id}: {q['manual_reason']}")
+            return {'success': False, 'status': 'manual', 'error': q['manual_reason']}
 
-            refund_logger.info(
-                f"[REFUND] 手动订单退款完成: application_id={application.id}, "
-                f"user_id={user.id}, amount={application.refund_amount}"
-            )
+        order = q['order']
+        actual = q['actual_refund']
+        refund_no = application.refund_no or f"RF{application.id:08d}"
 
-            return {
-                'success': True,
-                'status': 'approved',
-                'refund_no': 'MANUAL',
-                'wechat_refund_id': None
-            }
+        # 先扣回发丝/取消会员并落快照，与状态同事务提交后再调微信
+        snapshot = {
+            'deduct_scissor': q['deduct_scissor'],
+            'deduct_comb': q['deduct_comb'],
+            'member_level': user.member_level if application.refund_type == 'membership' else None,
+            'member_expire_at': user.member_expire_at.isoformat()
+                if application.refund_type == 'membership' and user.member_expire_at else None,
+            'actual_refund': actual,
+            'gross_amount': q['gross_amount'],
+            'remaining_days': q.get('remaining_days'),
+        }
+        user.scissor_hairs = max(0, (user.scissor_hairs or 0) - q['deduct_scissor'])
+        user.comb_hairs = max(0, (user.comb_hairs or 0) - q['deduct_comb'])
+        if application.refund_type == 'membership':
+            user.member_level = 'normal'
+            user.member_expire_at = None
+        application.order_id = q['order_id']
+        application.order_no = q['order_no']
+        application.refund_amount = q['gross_amount']
+        application.actual_refund_amount = actual
+        application.hairs_deducted = q['deduct_scissor'] + q['deduct_comb']
+        application.refund_no = refund_no
+        self._merge_summary(application, {'snapshot': snapshot})
+        db.session.commit()
+        logger.info(
+            f"[REFUND_FIX_V1] 先扣回 id={application.id} refund_no={refund_no} "
+            f"actual={actual} deduct_scissor={q['deduct_scissor']} deduct_comb={q['deduct_comb']}"
+        )
 
-        # 发起微信退款（带重试，最多3次）
-        refund_no = f"RF{int(time.time())}{uuid.uuid4().hex[:8]}"
-        max_retries = 3
+        # 调微信 APIv3：total=原订单总额，refund=实际退款额；同 refund_no 重试幂等
+        refund_result = {'success': False, 'error': '未发起'}
         last_error = None
-
-        for attempt in range(1, max_retries + 1):
-            wechat_service = WeChatPayService()
-            refund_result = wechat_service.refund_order(
+        for attempt in range(1, 4):
+            refund_result = WeChatPayService().refund_order(
                 order_no=order.order_no,
                 refund_no=refund_no,
-                amount=float(application.refund_amount),
-                reason=f"用户退款申请 #{application.id}"
+                amount=actual,
+                total_amount=float(order.amount),
+                reason=f"用户退款申请 #{application.id}",
             )
-
-            if refund_result['success']:
+            if refund_result.get('success'):
                 break
-
-            last_error = refund_result.get('error', '未知错误')
-            refund_logger.warning(
-                f"[REFUND] 充值退款失败 (attempt {attempt}/{max_retries}): "
-                f"order_no={order.order_no}, error={last_error}"
-            )
-
-            # 如果是商户余额不足，直接失败，不重试
-            if '余额不足' in last_error:
-                refund_logger.error(
-                    f"[REFUND] 商户号余额不足，终止重试: order_no={order.order_no}"
-                )
-                return {'success': False, 'error': last_error}
-
-            # 如果是已退款，认为是成功
-            if '已退款' in last_error or '重复' in last_error:
-                refund_logger.info(f"[REFUND] 订单已退款（重复操作）: order_no={order.order_no}")
+            last_error = str(refund_result.get('error') or '未知错误')
+            logger.warning(
+                f"[REFUND_FIX_V1] 微信退款失败 id={application.id} "
+                f"attempt={attempt}/3 error={last_error}")
+            if any(k in last_error for k in ('已退款', '重复', 'RESOURCE_ALREADY_EXISTS',
+                                             'REFUND_EXISTS', 'already')):
+                refund_result = {'success': True, 'refund_id': refund_result.get('refund_id'),
+                                 'already_refunded': True}
                 break
-
-            # 其他错误，等待后重试
-            if attempt < max_retries:
-                wait_seconds = 2 * attempt  # 2s, 4s, 8s
-                refund_logger.info(f"[REFUND] {wait_seconds}s 后重试...")
-                time.sleep(wait_seconds)
+            if '余额不足' in last_error or 'NOT_ENOUGH' in last_error:
+                break
+            if attempt < 3:
+                time.sleep(2 * attempt)
 
         if not refund_result.get('success'):
-            return {'success': False, 'error': f'微信退款发起失败: {last_error}'}
+            # 回滚扣回，不悬空；置 failed 可重新审批重试
+            self._restore_snapshot(application, user, snapshot)
+            application.status = 'failed'
+            self._merge_summary(application, {'execute_error': last_error})
+            db.session.commit()
+            logger.error(
+                f"[REFUND_FIX_V1] 微信退款失败已回滚扣回 id={application.id} error={last_error}")
+            return {'success': False, 'status': 'failed',
+                    'error': f'微信退款发起失败，已回滚发丝扣回: {last_error}'}
 
-        # 更新订单状态
-        order.payment_status = 'refunded'
-        order.refund_amount = float(application.refund_amount)
+        # 收尾：订单累计退款、申请 approved、财务/消费流水（同事务）
+        from models import ConsumptionRecord, FinancialRecord
+        cumulative = round(q['already_refunded'] + actual, 2)
+        order.refund_amount = cumulative
         order.refunded_at = datetime.now()
+        if hasattr(order, 'refund_no'):
+            order.refund_no = refund_no
+        if cumulative >= float(order.amount) - 0.005:
+            order.payment_status = 'refunded'
+        if application.refund_type == 'membership' and hasattr(order, 'refund_days'):
+            order.refund_days = q.get('remaining_days')
 
-        # 更新申请状态
         application.status = 'approved'
+        application.approved_by = admin_user_id
         application.approved_at = datetime.now()
-        db.session.commit()
+        self._merge_summary(application, {
+            'wechat_refund_id': refund_result.get('refund_id'),
+            'already_refunded_by_wechat': bool(refund_result.get('already_refunded')),
+        })
 
-        # 立即扣回发丝（不依赖回调）
-        self._deduct_hairs_on_refund(user, application)
-
-        refund_logger.info(
-            f"[REFUND] 充值退款成功: application_id={application.id}, "
-            f"user_id={user.id}, amount={application.refund_amount}, "
-            f"refund_no={refund_no}"
-        )
-
-        return {
-            'success': True,
-            'status': 'approved',
-            'refund_no': refund_no,
-            'wechat_refund_id': refund_result.get('refund_id')
-        }
-
-    def _process_membership_refund(self, application, user):
-        """处理会员退款（带重试机制）"""
-        from models import MemberOrder
-        from payment_service import WeChatPayService
-
-        refund_logger = logging.getLogger('refund')
-
-        # 计算剩余天数
-        remaining_days = (user.member_expire_at - datetime.now()).days
-        if remaining_days <= 0:
-            return {'success': False, 'error': '会员已过期，无法退款'}
-
-        # 计算应退金额：99 × (剩余天数 / 365)，向下取整到分
-        calculated_refund = int(99 * remaining_days / 365 * 100) / 100
-
-        # 找到会员订单
-        order = MemberOrder.query.filter_by(
-            user_id=user.id, payment_status='success'
-        ).order_by(MemberOrder.created_at.desc()).first()
-
-        if not order:
-            return {'success': False, 'error': '找不到会员订单'}
-
-        # 发起微信退款（带重试，最多3次）
-        refund_no = f"RF{int(time.time())}{uuid.uuid4().hex[:8]}"
-        max_retries = 3
-        last_error = None
-        refund_result = {'success': False}
-
-        for attempt in range(1, max_retries + 1):
-            wechat_service = WeChatPayService()
-            refund_result = wechat_service.refund_order(
-                order_no=order.order_no,
-                refund_no=refund_no,
-                amount=calculated_refund,
-                reason=f"会员退款申请 #{application.id}"
-            )
-
-            if refund_result['success']:
-                break
-
-            last_error = refund_result.get('error', '未知错误')
-            refund_logger.warning(
-                f"[REFUND] 会员退款失败 (attempt {attempt}/{max_retries}): "
-                f"order_no={order.order_no}, error={last_error}"
-            )
-
-            # 如果是商户余额不足，直接失败，不重试
-            if '余额不足' in last_error:
-                refund_logger.error(
-                    f"[REFUND] 商户号余额不足，终止重试: order_no={order.order_no}"
-                )
-                return {'success': False, 'error': last_error}
-
-            # 如果是已退款，认为是成功
-            if '已退款' in last_error or '重复' in last_error:
-                refund_logger.info(f"[REFUND] 会员订单已退款（重复操作）: order_no={order.order_no}")
-                break
-
-            # 其他错误，等待后重试
-            if attempt < max_retries:
-                wait_seconds = 2 * attempt
-                refund_logger.info(f"[REFUND] {wait_seconds}s 后重试...")
-                time.sleep(wait_seconds)
-
-        if not refund_result.get('success'):
-            return {'success': False, 'error': f'微信退款发起失败: {last_error}'}
-
-        # 更新申请状态和会员订单
-        application.status = 'approved'
-        application.approved_at = datetime.now()
-
-        order.payment_status = 'refunded'
-        order.refund_amount = calculated_refund
-        order.refunded_at = datetime.now()
-        order.refund_days = remaining_days
-
-        # 降级为普通用户
-        user.member_level = 'normal'
-        user.member_expire_at = None
-
-        # 扣回会员赠送的 1000 发丝
-        total_hairs = (user.scissor_hairs or 0) + (user.comb_hairs or 0)
-        hairs_to_deduct = 1000
-        cash_deduction = 0.0
-
-        if total_hairs >= hairs_to_deduct:
-            # 发丝充足，直接扣回 1000 发丝
-            deduct_ratio = hairs_to_deduct / total_hairs if total_hairs > 0 else 0
-            deduct_scissor = int((user.scissor_hairs or 0) * deduct_ratio)
-            deduct_comb = int((user.comb_hairs or 0) * deduct_ratio)
-            
-            user.scissor_hairs = (user.scissor_hairs or 0) - deduct_scissor
-            user.comb_hairs = (user.comb_hairs or 0) - deduct_comb
-            
-            refund_logger.info(
-                f"[REFUND] 发丝充足，扣回 1000 发丝：scissor={deduct_scissor}, comb={deduct_comb}"
-            )
-        else:
-            # 发丝不足，扣回全部剩余发丝，差额用现金抵扣
-            deduct_scissor = user.scissor_hairs or 0
-            deduct_comb = user.comb_hairs or 0
-            remaining_hairs = total_hairs
-            
-            user.scissor_hairs = 0
-            user.comb_hairs = 0
-            
-            # 计算差额：10 元 = 1000 发丝，即 0.01 元/发丝
-            missing_hairs = hairs_to_deduct - remaining_hairs
-            cash_deduction = round(missing_hairs * 0.01, 2)
-            
-            refund_logger.info(
-                f"[REFUND] 发丝不足，扣回 {remaining_hairs} 发丝，现金抵扣 ¥{cash_deduction} "
-                f"(缺 {missing_hairs} 发丝 × 0.01 元)"
-            )
-
-        # 记录财务流水（退款金额减去现金抵扣）
-        actual_refund = calculated_refund - cash_deduction
-        
-        from financial_service import FinancialService
-        FinancialService.record_refund(
-            user_id=user.id,
-            refund_amount=actual_refund,
-            refund_type='membership',
-            related_id=order.id
-        )
-
-        # 如果有现金抵扣，记录发丝扣回流水
-        if deduct_scissor > 0 or deduct_comb > 0:
-            from models import ConsumptionRecord
-            consumption = ConsumptionRecord(
-                user_id=user.id,
-                task_id=f'membership_refund_{application.id}',
-                service_type='combined',
-                hairs_consumed=deduct_scissor + deduct_comb,
-                scissor_deducted=deduct_scissor,
-                comb_deducted=deduct_comb,
-                status='success'
-            )
-            db.session.add(consumption)
-
-        # 如果有现金抵扣，记录现金扣回流水
-        if cash_deduction > 0:
-            from models import FinancialRecord
-            cash_record = FinancialRecord(
-                user_id=user.id,
-                record_type='cash_consumption',
-                amount=-cash_deduction,
-                description=f'会员退款发丝不足抵扣 (缺{hairs_to_deduct - total_hairs}发丝)',
-                payment_method='balance',
-                related_id=application.id,
-                related_type='refund_application',
-                hairs_changed=hairs_to_deduct - total_hairs,
-                status='success'
-            )
-            db.session.add(cash_record)
-
-        db.session.commit()
-
-        refund_logger.info(
-            f"[REFUND] 会员退款成功: application_id={application.id}, "
-            f"user_id={user.id}, amount={calculated_refund}, "
-            f"remaining_days={remaining_days}"
-        )
-
-        return {
-            'success': True,
-            'status': 'approved',
-            'refund_amount': calculated_refund,
-            'refund_no': refund_no,
-            'remaining_days': remaining_days,
-            'wechat_refund_id': refund_result.get('refund_id')
-        }
-
-    def _deduct_hairs_on_refund(self, user, application):
-        """
-        退款时扣回用户发丝（充值退款通用规则）
-
-        规则：梳子卡槽发丝是赠送的，退款时只扣回剪刀卡槽发丝。
-        剪刀发丝充足则全额扣回；不足则扣回全部剩余剪刀发丝，
-        差额按 10元=1000发丝（0.01元/发丝）从退款金额中抵扣。
-
-        Args:
-            user: User 对象
-            application: RefundApplication 对象
-        """
-        from models import RechargeRecord, ConsumptionRecord, FinancialRecord
-        import logging
-
-        refund_logger = logging.getLogger('refund')
-
-        # 找到原订单
-        order = RechargeRecord.query.filter_by(
-            user_id=user.id, payment_status='refunded'
-        ).order_by(RechargeRecord.refunded_at.desc()).first()
-
-        if not order:
-            refund_logger.warning(f"[REFUND] 找不到已退款订单，无法扣回发丝: user_id={user.id}")
-            return
-
-        # 按退款比例计算应扣回的发丝（只扣剪刀卡槽，梳子是赠送的不扣）
-        refund_ratio = float(application.refund_amount) / float(order.amount)
-        need_scissor = int(order.scissor_hairs * refund_ratio)
-        hairs_to_deduct = need_scissor
-
-        scissor_hairs = user.scissor_hairs or 0
-        cash_deduction = 0.0
-        deduct_scissor = 0
-
-        if scissor_hairs >= hairs_to_deduct:
-            # 剪刀发丝充足，扣回应扣数量
-            deduct_scissor = need_scissor
-            user.scissor_hairs = scissor_hairs - deduct_scissor
-
-            refund_logger.info(
-                f"[REFUND] 剪刀发丝充足，扣回 {deduct_scissor} 发丝"
-            )
-        else:
-            # 剪刀发丝不足，扣回全部剩余剪刀发丝，差额用现金抵扣
-            deduct_scissor = scissor_hairs
-            user.scissor_hairs = 0
-
-            missing_hairs = hairs_to_deduct - scissor_hairs
-            cash_deduction = round(missing_hairs * 0.01, 2)
-
-            refund_logger.info(
-                f"[REFUND] 剪刀发丝不足，扣回 {deduct_scissor} 发丝，现金抵扣 ¥{cash_deduction} "
-                f"(缺 {missing_hairs} 发丝 × 0.01 元)"
-            )
-
-        # 记录消费流水
-        if deduct_scissor > 0:
-            consumption = ConsumptionRecord(
-                user_id=user.id,
-                task_id=f'refund_{application.id}',
-                service_type='combined',
-                hairs_consumed=deduct_scissor,
-                scissor_deducted=deduct_scissor,
-                comb_deducted=0,
-                status='success'
-            )
-            db.session.add(consumption)
-
-        # 记录退款财务流水（退款金额减去现金抵扣）
-        actual_refund = float(application.refund_amount) - cash_deduction
-        financial = FinancialRecord(
+        deducted = q['deduct_scissor'] + q['deduct_comb']
+        if deducted > 0:
+            exists = ConsumptionRecord.query.filter_by(
+                user_id=user.id, task_id=f'refund_{application.id}',
+                service_type='combined').first()
+            if not exists:
+                db.session.add(ConsumptionRecord(
+                    user_id=user.id,
+                    task_id=f'refund_{application.id}',
+                    service_type='combined',
+                    hairs_consumed=deducted,
+                    scissor_deducted=q['deduct_scissor'],
+                    comb_deducted=q['deduct_comb'],
+                    status='success',
+                ))
+        db.session.add(FinancialRecord(
             user_id=user.id,
             record_type='refund',
-            amount=-actual_refund,
-            description=f'退款扣回 (申请#{application.id})',
+            amount=-actual,
+            description=f'退款 (申请#{application.id}, {refund_no})',
             payment_method='wechat',
             related_id=application.id,
             related_type='refund_application',
-            hairs_changed=deduct_scissor,
-            status='success'
-        )
-        db.session.add(financial)
-
-        # 如果有现金抵扣，记录现金扣回流水
-        if cash_deduction > 0:
-            cash_record = FinancialRecord(
-                user_id=user.id,
-                record_type='cash_consumption',
-                amount=-cash_deduction,
-                description=f'退款发丝不足抵扣 (缺{hairs_to_deduct - scissor_hairs}发丝)',
-                payment_method='balance',
-                related_id=application.id,
-                related_type='refund_application',
-                hairs_changed=hairs_to_deduct - scissor_hairs,
-                status='success'
-            )
-            db.session.add(cash_record)
-
+            hairs_changed=deducted,
+            status='success',
+        ))
         db.session.commit()
+        logger.info(
+            f"[REFUND_FIX_V1] 退款完成 id={application.id} refund_no={refund_no} "
+            f"actual={actual} cumulative={cumulative}/{order.amount}")
+        return {
+            'success': True,
+            'status': 'approved',
+            'refund_no': refund_no,
+            'actual_refund': actual,
+            'refund_amount': actual,
+            'remaining_days': q.get('remaining_days'),
+            'wechat_refund_id': refund_result.get('refund_id'),
+        }
 
-        refund_logger.info(
-            f"[REFUND] 发丝扣回完成: user_id={user.id}, "
-            f"scissor={deduct_scissor}, cash_deduction=¥{cash_deduction}"
-        )
+    @staticmethod
+    def _merge_summary(application, patch):
+        summary = dict(application.consumption_summary or {})
+        fix = dict(summary.get('refund_fix_v1') or {})
+        fix.update(patch)
+        summary['refund_fix_v1'] = fix
+        application.consumption_summary = summary

@@ -36,7 +36,7 @@ Page({
     tRefundCalcSection: '退款核算', tRefundCalcHint: '选择充值记录后，可先查看核算清单了解最终退款金额',
     tRefundCalcBtn: '查看退款核算清单', tRefundCalculating: '计算中...',
     tRefundCalcTitle: '退款核算清单', tRefundChargeAmount: '充值金额', tRefundChargeHairs: '获得发丝',
-    tRefundHairsUnit: '根', tRefundApplyAmount: '申请退款', tRefundMemberPrice: '会员价格',
+    tRefundHairsUnit: '发丝', tRefundApplyAmount: '申请退款', tRefundMemberPrice: '会员价格',
     tRefundRemainingDays: '剩余天数', tRefundAmountDue: '应退金额', tRefundDaysUnit: '天',
     tRefundDeductHairs: '应扣回发丝（剪刀卡槽）', tRefundCurrentScissor: '当前剪刀卡槽',
     tRefundCurrentComb: '当前梳子卡槽（赠送）', tRefundHairShortage: '发丝差额',
@@ -184,6 +184,32 @@ Page({
       showCalculation: false,
       selectedOptionIndex: -1
     })
+    // REFUND_FIX_V1: 会员金额由服务端 calculate 回填，不再让客户填
+    if (e.detail.value === 'membership') this.fetchMembershipAmount()
+  },
+
+  // REFUND_FIX_V1: 会员可退金额服务端计算回填
+  fetchMembershipAmount() {
+    const token = getToken()
+    if (!token) return
+    wx.request({
+      url: `${API_BASE_URL}/api/refund/calculate`,
+      method: 'POST',
+      data: { refund_type: 'membership' },
+      header: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      success: (res) => {
+        if (res.statusCode === 200 && res.data.calculation) {
+          this.setData({
+            refundAmount: String(res.data.calculation.refund_amount_requested),
+            calculation: res.data.calculation,
+            showCalculation: true
+          })
+        } else {
+          wx.showToast({ title: (res.data && res.data.error) || this.data.tRefundCalcFail, icon: 'none' })
+        }
+      },
+      fail: () => wx.showToast({ title: this.data.tRefundNetworkFail, icon: 'none' })
+    })
   },
 
   onRechargeSelect(e) {
@@ -191,9 +217,12 @@ Page({
     const option = this.data.rechargeOptions[index]
     if (!option) return
 
-    if (!option.can_refund) {
+    if (!option.can_refund && !option.manual) {
       wx.showToast({ title: option.reason || this.data.tRefundNotRefundable, icon: 'none' })
       return
+    }
+    if (option.manual) {
+      wx.showToast({ title: option.reason, icon: 'none', duration: 2500 })
     }
 
     this.setData({
@@ -223,7 +252,7 @@ Page({
   async onCalculateTap() {
     const { refundType, refundAmount } = this.data
 
-    if (!refundAmount || parseFloat(refundAmount) <= 0) {
+    if (refundType === 'recharge' && (!refundAmount || parseFloat(refundAmount) <= 0)) {
       wx.showToast({ title: this.data.tRefundSelectAmountFirst, icon: 'none' })
       return
     }
@@ -243,8 +272,9 @@ Page({
           method: 'POST',
           data: {
             refund_type: refundType,
-            refund_amount: parseFloat(refundAmount),
-            notify_admin: true
+            refund_amount: refundAmount ? parseFloat(refundAmount) : undefined,
+            order_id: this.data.selectedOptionIndex >= 0
+              ? this.data.rechargeOptions[this.data.selectedOptionIndex].id : undefined
           },
           header: {
             'Content-Type': 'application/json',
@@ -261,7 +291,8 @@ Page({
       if (res.success && res.calculation) {
         this.setData({
           calculation: res.calculation,
-          showCalculation: true
+          showCalculation: true,
+          refundAmount: String(res.calculation.refund_amount_requested)
         })
 
         wx.showToast({ title: this.data.tRefundCalcGenerated, icon: 'success' })
@@ -297,7 +328,7 @@ Page({
       }
     }
 
-    if (!refundAmount || parseFloat(refundAmount) <= 0) {
+    if (refundType === 'recharge' && (!refundAmount || parseFloat(refundAmount) <= 0)) {
       wx.showToast({ title: this.data.tRefundSelectAmountFirst, icon: 'none' })
       return
     }
@@ -327,14 +358,16 @@ Page({
 
     applyRefund({
       refund_type: refundType,
-      refund_amount: parseFloat(refundAmount),
+      refund_amount: refundAmount ? parseFloat(refundAmount) : undefined,
+      order_id: refundType === 'recharge' && this.data.selectedOptionIndex >= 0
+        ? this.data.rechargeOptions[this.data.selectedOptionIndex].id : undefined,
       reason: reason.trim(),
       applicant_name: applicantName.trim(),
       applicant_phone: applicantPhone.trim(),
       suggestions: suggestions.trim() || undefined
     }).then(res => {
       if (res.success) {
-        wx.showToast({ title: this.data.tRefundSubmitSuccess, icon: 'success' })
+        wx.showToast({ title: res.message || this.data.tRefundSubmitSuccess, icon: 'none', duration: 2500 })
         setTimeout(() => {
           wx.navigateBack()
         }, 1500)

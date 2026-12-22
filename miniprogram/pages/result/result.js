@@ -3,7 +3,8 @@ import { getUserInfo, checkBalance } from '../../api/user.js'
 import { refreshUserInfo } from '../../utils/auth.js'
 import { PRICING, API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
-import { startSketchDrama, saveDramaVideoFile } from '../../utils/drama.js'
+import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, DRAMA_TEMPLATES } from '../../utils/drama.js'
+import { buildSharePath, buildShareQuery, ensureOwnReferralCode, enableShareMenu, getShareTitle, truncateShareDesc } from '../../utils/share.js'
 
 const app = getApp()
 
@@ -20,11 +21,17 @@ Page({
     dramaProgress: 0,
     dramaProgressMessage: '',
     dramaVideoUrl: '',
+    dramaTemplate: 'ceo',
+    dramaTemplates: DRAMA_TEMPLATES,
+    isVip: false, // 视频价格标签：会员600/普通800发丝
     showComparison: false,
     combCost: 0,
     scissorCost: 0,
     remainingHairs: 0,
     showSaveSuccess: false,
+    shareDesc: '', // SHARE_ATTR_V1 分享带发型描述（入口 desc 参数，无则只带 ref）
+    tShareSameStyle: '分享给朋友试同款',
+    tShareDrama: '分享短剧给朋友',
     // i18n
     tResultSketchSuccess: '素描优化成功',
     tResultProcessSuccess: '处理成功',
@@ -49,6 +56,8 @@ Page({
   },
 
   onLoad(options) {
+    enableShareMenu()
+    ensureOwnReferralCode()
     this._loadI18n()
     this._setupLocaleListener()
     app.setNavTitle(this, 'result.title')
@@ -85,19 +94,31 @@ Page({
       tResultImageLoadFailTip: t('result.imageLoadFailTip'),
       tResultParamError: t('result.paramError'),
       tResultSaving: t('result.saving'),
-      tResultSaveFail: t('result.saveFail')
+      tResultSaveFail: t('result.saveFail'),
+      tShareSameStyle: t('share.shareSameStyle'),
+      tShareDrama: t('share.shareDrama')
     })
   },
 
   _loadResult(options) {
     // 获取结果 URL、原图 URL、消耗和模式
-    const { resultUrl, originalUrl, cost, mode, extractedUrl, style } = options
-    this.setData({ sketchStyle: style || '' })
+    const { resultUrl, originalUrl, cost, mode, extractedUrl, style, desc } = options
+    let shareDesc = ''
+    if (desc) {
+      try { shareDesc = decodeURIComponent(desc) } catch (e) { shareDesc = desc }
+    }
+    this.setData({ sketchStyle: style || '', shareDesc: truncateShareDesc(shareDesc) })
 
     // 优先使用 resultUrl，如果不存在则使用 extractedUrl（用于发型提取）
     const finalResultUrl = resultUrl || extractedUrl || ''
 
     if (!finalResultUrl) {
+      // SHARE_ATTR_V1 朋友圈分享落地本页只有 ref/desc：转到一句话页预填描述，不自动生成不扣费
+      if (options && (options.desc || options.ref || options.scene)) {
+        const q = this.data.shareDesc ? '?desc=' + encodeURIComponent(this.data.shareDesc) : ''
+        wx.redirectTo({ url: '/pages/ai-hairstyle/ai-hairstyle' + q })
+        return
+      }
       wx.showToast({
         title: this.data.tResultParamError,
         icon: 'none'
@@ -183,7 +204,8 @@ Page({
         const totalHairs = (userInfo.scissor_hairs || 0) + (userInfo.comb_hairs || 0)
 
         this.setData({
-          remainingHairs: totalHairs
+          remainingHairs: totalHairs,
+          isVip: isPremium
         })
       }
     } catch (e) {
@@ -201,8 +223,8 @@ Page({
     const userInfo = getUserInfo() || {}
     const isPremium = userInfo.member_level === 'vip'
 
-    // 会员折扣
-    const actualCost = isPremium ? Math.ceil(cost / 2) : cost
+    // COPY_FIX_V1: cost 来自后端 res.cost，已是按身份实扣价（toast 同口径），不再二次对半
+    const actualCost = cost
 
     // 优先从梳子槽扣费
     let combCost = 0
@@ -217,7 +239,8 @@ Page({
 
     this.setData({
       combCost,
-      scissorCost
+      scissorCost,
+      isVip: isPremium
     })
   },
 
@@ -347,7 +370,45 @@ Page({
     startSketchDrama(this, httpUrl, this.data.sketchStyle)
   },
 
+  selectDramaTemplate(e) {
+    this.setData({ dramaTemplate: e.currentTarget.dataset.value })
+  },
+
+  // 融合图做短剧 FUSION_DRAMA_V1：传原始 http 地址 + 所选场景
+  generateFusionDrama() {
+    const httpUrl = this.data.rawResultUrl.startsWith('/static/')
+      ? API_BASE_URL + this.data.rawResultUrl
+      : this.data.rawResultUrl
+    startDrama(this, httpUrl, this.data.dramaTemplate, '')
+  },
+
+  // 发型立体展示 HAIR_SHOWCASE_V1：仅提取发型
+  generateHairShowcase() {
+    const httpUrl = this.data.rawResultUrl.startsWith('/static/')
+      ? API_BASE_URL + this.data.rawResultUrl
+      : this.data.rawResultUrl
+    startHairShowcase(this, httpUrl)
+  },
+
   saveDramaVideo() {
     saveDramaVideoFile(this.data.dramaVideoUrl)
+  },
+
+  // SHARE_ATTR_V1 结果/短剧结果分享：path 落一句话页带 ref+desc，好友预填描述可改，不自动生成
+  onShareAppMessage(res) {
+    const kind = res && res.target && res.target.dataset && res.target.dataset.shareKind
+    const share = {
+      title: getShareTitle(app, this.data.shareDesc, kind === 'drama' ? 'drama' : 'result'),
+      path: buildSharePath('/pages/ai-hairstyle/ai-hairstyle', this.data.shareDesc)
+    }
+    if (kind !== 'drama' && this.data.resultUrl) share.imageUrl = this.data.resultUrl
+    return share
+  },
+
+  onShareTimeline() {
+    return {
+      title: getShareTitle(app, this.data.shareDesc, this.data.dramaVideoUrl ? 'drama' : 'result'),
+      query: buildShareQuery(this.data.shareDesc)
+    }
   }
 })

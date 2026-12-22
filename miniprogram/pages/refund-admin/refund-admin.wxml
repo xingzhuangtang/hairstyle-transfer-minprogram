@@ -113,6 +113,24 @@
             <text class="app-label">{{tRaRejectReasonLabel}}</text>
             <text class="app-value reject">{{item.rejection_reason}}</text>
           </view>
+          <view class="app-row" wx:if="{{item.order_no}}">
+            <text class="app-label">订单号</text>
+            <text class="app-value">{{item.order_no}}</text>
+          </view>
+          <view class="app-row" wx:if="{{item.actual_refund_amount != null}}">
+            <text class="app-label">实际退款</text>
+            <text class="app-value amount">¥{{item.actual_refund_amount}}</text>
+          </view>
+          <view class="app-row" wx:if="{{item.status === 'manual'}}">
+            <text class="app-value reject">虚拟支付等无自动通道，需人工退款后核对</text>
+          </view>
+        </view>
+        <!-- REFUND_FIX_V1 管理员审批按钮 -->
+        <view class="app-actions" wx:if="{{item.canReject}}" style="display:flex;gap:16rpx;padding:16rpx 0 4rpx;">
+          <button wx:if="{{item.canDecide}}" size="mini" type="primary"
+                  data-id="{{item.id}}" bindtap="onApproveRefund" style="flex:1;">同意退款</button>
+          <button size="mini" type="warn"
+                  data-id="{{item.id}}" bindtap="onRejectRefund" style="flex:1;">拒绝</button>
         </view>
       </view>
     </view>

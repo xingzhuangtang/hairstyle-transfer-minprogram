@@ -237,127 +237,84 @@ class PaymentService:
             }
 
     def process_refund_success(self, order_no, refund_no, refund_amount):
-        """
-        处理退款成功（自动扣回发丝）
+        """微信退款回调收尾（REFUND_FIX_V1 幂等版）。
 
-        Args:
-            order_no: 原充值订单号
-            refund_no: 退款单号
-            refund_amount: 退款金额（元）
-
-        Returns:
-            dict: {success, error, deducted_hairs}
+        审批流已先扣发丝再发起退款，回调只做确认，绝不重复扣：
+        - refund_no 对应退款申请（processing/approved）：直接成功返回，
+          收尾由审批流完成；
+        - 订单已 refunded：重复回调，成功返回；
+        - 无对应申请（商户平台外部退款）：标记订单并按剪刀比例扣回一次。
         """
         import logging
         refund_logger = logging.getLogger('refund')
-
         try:
-            # 查询原订单
+            from models import RefundApplication
+            application = RefundApplication.query.filter_by(refund_no=refund_no).first() \
+                if refund_no else None
+            if application and application.status in ('processing', 'approved'):
+                refund_logger.info(
+                    f"[REFUND_FIX_V1] 回调确认（审批流收尾，不重复扣）: "
+                    f"order_no={order_no}, refund_no={refund_no}, app={application.id}")
+                return {'success': True, 'user_id': application.user_id,
+                        'deducted_scissor': 0, 'deducted_comb': 0}
+
             order = RechargeRecord.query.filter_by(order_no=order_no).first()
-
+            is_member = False
             if not order:
-                refund_logger.error(f"[REFUND] 订单不存在: order_no={order_no}")
-                return {
-                    'success': False,
-                    'error': '原订单不存在'
-                }
-
-            if order.payment_status != 'success':
-                refund_logger.warning(
-                    f"[REFUND] 订单状态异常: order_no={order_no}, "
-                    f"status={order.payment_status}"
-                )
-                return {
-                    'success': False,
-                    'error': f'订单状态不允许退款，当前状态: {order.payment_status}'
-                }
-
-            # 检查是否已经退过款（幂等性保护）
+                order = MemberOrder.query.filter_by(order_no=order_no).first()
+                is_member = order is not None
+            if not order:
+                return {'success': False, 'error': '原订单不存在'}
             if order.payment_status == 'refunded':
-                refund_logger.info(f"[REFUND] 订单已退款（幂等）: order_no={order_no}")
-                return {
-                    'success': False,
-                    'error': '该订单已退款'
-                }
+                refund_logger.info(
+                    f"[REFUND_FIX_V1] 订单已退款（重复回调，幂等）: order_no={order_no}")
+                return {'success': True, 'user_id': order.user_id,
+                        'deducted_scissor': 0, 'deducted_comb': 0}
+            if order.payment_status != 'success':
+                return {'success': False,
+                        'error': f'订单状态不允许退款，当前状态: {order.payment_status}'}
 
-            # 验证退款金额不超过原订单金额
             refund_amount = float(refund_amount)
-            if refund_amount > float(order.amount):
-                refund_logger.error(
-                    f"[REFUND] 退款金额超过订单金额: order_no={order_no}, "
-                    f"refund={refund_amount}, order={order.amount}"
-                )
-                return {
-                    'success': False,
-                    'error': '退款金额超过原订单金额'
-                }
-
-            # 扣回用户发丝
+            if refund_amount <= 0 or refund_amount > float(order.amount):
+                return {'success': False, 'error': '退款金额超过原订单金额'}
             user = User.query.get(order.user_id)
-
             if not user:
-                refund_logger.error(f"[REFUND] 用户不存在: user_id={order.user_id}")
-                return {
-                    'success': False,
-                    'error': '用户不存在'
-                }
+                return {'success': False, 'error': '用户不存在'}
 
-            # 按退款比例扣回发丝（支持部分退款）
-            refund_ratio = refund_amount / float(order.amount)
-            deduct_scissor = int(order.scissor_hairs * refund_ratio)
-            deduct_comb = int(order.comb_hairs * refund_ratio)
+            # 外部退款：充值只按比例扣剪刀（梳子赠送不扣），会员只标记订单
+            deduct_scissor = 0
+            if not is_member and float(order.amount) > 0:
+                ratio = refund_amount / float(order.amount)
+                deduct_scissor = min(user.scissor_hairs or 0,
+                                     int((order.scissor_hairs or 0) * ratio))
+                user.scissor_hairs = max(0, (user.scissor_hairs or 0) - deduct_scissor)
 
-            # 验证余额充足性
-            if user.scissor_hairs < deduct_scissor or user.comb_hairs < deduct_comb:
-                refund_logger.warning(
-                    f"[REFUND] 用户余额不足，按实际余额扣回: user_id={user.id}, "
-                    f"need scissor={deduct_scissor}/comb={deduct_comb}, "
-                    f"have scissor={user.scissor_hairs}/comb={user.comb_hairs}"
-                )
-                deduct_scissor = min(deduct_scissor, user.scissor_hairs)
-                deduct_comb = min(deduct_comb, user.comb_hairs)
-
-            user.scissor_hairs = max(0, user.scissor_hairs - deduct_scissor)
-            user.comb_hairs = max(0, user.comb_hairs - deduct_comb)
-
-            # 更新订单状态
-            order.payment_status = 'refunded'
-            order.refund_no = refund_no
-            order.refund_amount = refund_amount
+            cumulative = round(float(order.refund_amount or 0) + refund_amount, 2)
+            order.refund_amount = cumulative
             order.refunded_at = datetime.now()
+            if hasattr(order, 'refund_no'):
+                order.refund_no = refund_no
+            if cumulative >= float(order.amount) - 0.005:
+                order.payment_status = 'refunded'
 
-            # 记录财务流水
             from financial_service import FinancialService
             FinancialService.record_refund(
                 user_id=user.id,
                 refund_amount=refund_amount,
-                refund_type='recharge',
+                refund_type='membership' if is_member else 'recharge',
                 related_id=order.id
             )
-
             db.session.commit()
-
             refund_logger.info(
-                f"[REFUND] 退款处理完成: order_no={order_no}, user_id={user.id}, "
-                f"ratio={refund_ratio:.2%}, 扣回 scissor={deduct_scissor}, comb={deduct_comb}, "
-                f"剩余 scissor={user.scissor_hairs}, comb={user.comb_hairs}"
-            )
-
-            return {
-                'success': True,
-                'user_id': user.id,
-                'deducted_scissor': deduct_scissor,
-                'deducted_comb': deduct_comb
-            }
-
+                f"[REFUND_FIX_V1] 外部退款回调处理完成: order_no={order_no}, "
+                f"amount={refund_amount}, deduct_scissor={deduct_scissor}")
+            return {'success': True, 'user_id': user.id,
+                    'deducted_scissor': deduct_scissor, 'deducted_comb': 0}
         except Exception as e:
             db.session.rollback()
-            refund_logger.error(f"[REFUND] 退款处理异常: order_no={order_no}, error={e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
-    
+            refund_logger.error(f"[REFUND_FIX_V1] 退款回调处理异常: order_no={order_no}, error={e}")
+            return {'success': False, 'error': str(e)}
+
     def process_member_success(self, order_no, transaction_id):
         """
         处理会员购买成功
@@ -393,17 +350,14 @@ class PaymentService:
             # 更新用户会员信息
             user = User.query.get(order.user_id)
             
-            # 如果之前是陪跑会员，延长到期时间
-            if user.member_level == 'vip' and user.member_expire_at:
-                if user.member_expire_at > datetime.now():
-                    # 未过期，延长
-                    user.member_expire_at = user.member_expire_at + timedelta(days=365)
-                else:
-                    # 已过期，重新计算
-                    user.member_expire_at = order.expire_at
+            # MONEY_FIX_V1 到期时间：未过期续费叠加365天；否则从现在起365天
+            # （order.expire_at 为空时不再买完即过期）
+            if user.member_level == 'vip' and user.member_expire_at and user.member_expire_at > datetime.now():
+                user.member_expire_at = user.member_expire_at + timedelta(days=365)
             else:
-                # 新会员或普通会员
-                user.member_expire_at = order.expire_at
+                base = order.expire_at if (order.expire_at and order.expire_at > datetime.now()) else datetime.now() + timedelta(days=365)
+                user.member_expire_at = base
+            order.expire_at = user.member_expire_at
             
             user.member_level = 'vip'
             
@@ -507,7 +461,7 @@ class WeChatPayService:
                 'error': str(e)
             }
 
-    def refund_order(self, order_no, refund_no, amount, reason='用户申请退款'):
+    def refund_order(self, order_no, refund_no, amount, reason='用户申请退款', total_amount=None):
         """
         发起微信退款
 
@@ -529,7 +483,8 @@ class WeChatPayService:
                 order_no=order_no,
                 refund_no=refund_no,
                 amount=amount,
-                reason=reason
+                reason=reason,
+                total_amount=total_amount
             )
             return result
         except Exception as e:

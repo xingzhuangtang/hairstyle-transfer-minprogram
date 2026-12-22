@@ -3,7 +3,7 @@ import { getMemberInfo } from '../../api/member.js'
 import { getHistoryRecords } from '../../api/hair.js'
 import { API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
-import { startSketchDrama, saveDramaVideoFile, SKETCH_STYLES } from '../../utils/drama.js'
+import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, SKETCH_STYLES, DRAMA_TEMPLATES } from '../../utils/drama.js'
 
 const app = getApp()
 
@@ -18,6 +18,7 @@ Page({
     dramaProgressMessage: '',
     dramaVideoUrl: '',
     dramaRecordId: null,
+    dramaKind: '',
     page: 1,
     pageSize: 20,
     hasMore: true,
@@ -588,8 +589,36 @@ Page({
         const style = SKETCH_STYLES[res.tapIndex].value
         let httpUrl = record.sketch_image_http || record.sketch_image
         if (httpUrl.startsWith('/static/')) httpUrl = API_BASE_URL + httpUrl
-        this.setData({ dramaRecordId: id })
+        this.setData({ dramaRecordId: id, dramaKind: 'sketch' })
         startSketchDrama(this, httpUrl, style)
+      }
+    })
+  },
+
+  // 发型立体展示 HAIR_SHOWCASE_V1：仅发型提取记录（无面容，不做短剧）
+  makeHairShowcase(e) {
+    const id = e.currentTarget.dataset.id
+    const record = this.data.records.find(r => r.id === id)
+    if (!record || !record.result_image_http || this.data.dramaGenerating) return
+    let httpUrl = record.result_image_http
+    if (httpUrl.startsWith('/static/')) httpUrl = API_BASE_URL + httpUrl
+    this.setData({ dramaRecordId: id, dramaKind: 'showcase' })
+    startHairShowcase(this, httpUrl)
+  },
+
+  // 结果图（融合/一键生成）做短剧 FUSION_DRAMA_V1：先选场景；发型提取走立体展示
+  makeResultDrama(e) {
+    const id = e.currentTarget.dataset.id
+    const record = this.data.records.find(r => r.id === id)
+    if (!record || !record.result_image_http || this.data.dramaGenerating) return
+    wx.showActionSheet({
+      itemList: DRAMA_TEMPLATES.map(s => s.label),
+      success: (res) => {
+        const template = DRAMA_TEMPLATES[res.tapIndex].value
+        let httpUrl = record.result_image_http
+        if (httpUrl.startsWith('/static/')) httpUrl = API_BASE_URL + httpUrl
+        this.setData({ dramaRecordId: id, dramaKind: 'result' })
+        startDrama(this, httpUrl, template, '')
       }
     })
   },

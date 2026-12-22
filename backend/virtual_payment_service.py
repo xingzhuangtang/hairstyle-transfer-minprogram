@@ -90,7 +90,7 @@ class WeChatVirtualPayService:
 
         import logging
         logging.info(
-            f"虚拟支付签名: env={env}, sign_key={sign_key[:8]}..., "
+            f"MONEY_FIX_V1 虚拟支付签名: env={env}, "
             f"signData={sign_data_str}, pay_sig={pay_sig[:16]}..."
         )
 
@@ -141,7 +141,7 @@ class WeChatVirtualPayService:
         微信虚拟支付回调签名可能使用 HMAC-SHA256 + session_key，
         也可能使用 MD5 + AppKey，具体格式随版本变化。
         回调来自微信服务器（HTTPS），且订单号/金额可在业务层校验，
-        因此这里做宽松处理：签名验证失败仅记录日志，不阻断流程。
+        MONEY_FIX_V1：签名验证失败直接拒绝（fail-closed）。
 
         Args:
             request_data: 回调请求数据
@@ -160,12 +160,8 @@ class WeChatVirtualPayService:
         if calculated_sign_md5 == received_sign:
             return request_data
 
-        logging.warning(
-            f"虚拟支付回调签名验证失败：received={received_sign}, "
-            f"calculated_md5={calculated_sign_md5}, data={params}"
-        )
-        # 签名不匹配仍返回数据，由业务层校验订单号与金额
-        return request_data
+        logging.warning("MONEY_FIX_V1 虚拟支付回调签名验证失败，拒绝处理")
+        return None  # fail-closed：验签失败不发货
 
     def get_goods_id(self, goods_key):
         """

@@ -604,3 +604,31 @@
   font-size: 24rpx;
   color: #999;
 }
+
+/* HAIR_LIB_V1 发型库 */
+.hair-lib-toggle{display:flex;justify-content:space-between;align-items:center;margin-top:20rpx;padding:22rpx 24rpx;background:#fff7ed;border:2rpx solid #fed7aa;border-radius:16rpx;color:#ea580c;font-size:28rpx;font-weight:600}
+.hair-lib-arrow{font-size:24rpx}
+.hair-lib{margin-top:16rpx;padding:20rpx;background:#fff;border:2rpx solid #ffedd5;border-radius:16rpx}
+.hair-lib-search{height:72rpx;padding:0 24rpx;background:#fafafa;border:2rpx solid #eee;border-radius:36rpx;font-size:27rpx}
+.hair-lib-genders{display:flex;gap:16rpx;margin-top:20rpx}
+.hair-lib-gender{flex:1;text-align:center;padding:16rpx 0;border-radius:12rpx;background:#f5f5f5;color:#666;font-size:28rpx}
+.hair-lib-gender.active{background:linear-gradient(135deg,#ff9a3d,#f97316);color:#fff;font-weight:600}
+.hair-lib-cats-scroll{margin-top:16rpx;white-space:nowrap}
+.hair-lib-cats{display:inline-flex;gap:12rpx;padding:4rpx 0}
+.hair-lib-cat{flex-shrink:0;padding:10rpx 22rpx;border-radius:28rpx;background:#f5f5f5;color:#666;font-size:25rpx}
+.hair-lib-cat.active{background:#ffedd5;color:#ea580c;border:2rpx solid #f97316;font-weight:600}
+.hair-lib-grid{display:flex;flex-wrap:wrap;gap:14rpx;margin-top:18rpx}
+.hair-lib-card{width:calc((100% - 42rpx)/4);box-sizing:border-box;display:flex;flex-direction:column;align-items:center;padding:14rpx 6rpx;background:#fafafa;border:2rpx solid transparent;border-radius:14rpx}
+.hair-lib-card.active{background:#fff7ed;border-color:#f97316}
+.hair-lib-thumb{width:84rpx;height:84rpx}
+.hair-lib-name{margin-top:8rpx;font-size:25rpx;color:#333;text-align:center}
+.hair-lib-card.active .hair-lib-name{color:#ea580c;font-weight:600}
+.hair-lib-sub{margin-top:2rpx;font-size:20rpx;color:#aaa;text-align:center}
+.hair-lib-empty{padding:36rpx 0;text-align:center;color:#999;font-size:26rpx}
+.hair-lib-tags-head{display:flex;justify-content:space-between;align-items:center;margin-top:24rpx;padding-top:20rpx;border-top:2rpx solid #f5f5f5;color:#333;font-size:27rpx;font-weight:600}
+.hair-lib-tag-group{margin-top:16rpx}
+.hair-lib-tag-type{font-size:24rpx;color:#999;margin-bottom:10rpx}
+.hair-lib-tags{display:flex;flex-wrap:wrap;gap:12rpx}
+.hair-lib-tag{padding:10rpx 20rpx;border-radius:28rpx;background:#f5f5f5;color:#555;font-size:25rpx;border:2rpx solid transparent}
+.hair-lib-tag.active{background:#ffedd5;color:#ea580c;border-color:#f97316;font-weight:600}
+.hair-lib-tip{margin-top:16rpx;font-size:23rpx;color:#aaa}

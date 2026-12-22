@@ -2,6 +2,7 @@
 var hair = require('../../api/hair.js')
 var constants = require('../../utils/constants.js')
 var i18n = require('../../utils/i18n.js')
+var shareUtil = require('../../utils/share.js')
 
 var app = getApp()
 
@@ -31,10 +32,13 @@ Page({
     tSave: '保存到相册',
     tTemplate: '模板',
     tCreated: '创建时间',
-    tCost: '消耗'
+    tCost: '消耗',
+    tShareDrama: '分享短剧给朋友'
   },
 
   onLoad: function() {
+    shareUtil.enableShareMenu()
+    shareUtil.ensureOwnReferralCode()
     this._loadI18n()
     this._setupLocaleListener()
     app.setNavTitle(this, 'dramaHistory.title')
@@ -76,7 +80,8 @@ Page({
       tSave: t('dramaHistory.save') || '保存到相册',
       tTemplate: t('dramaHistory.template') || '模板',
       tCreated: t('dramaHistory.created') || '创建时间',
-      tCost: t('dramaHistory.cost') || '消耗'
+      tCost: t('dramaHistory.cost') || '消耗',
+      tShareDrama: t('share.shareDrama')
     })
   },
 
@@ -335,5 +340,21 @@ Page({
     this.setData({
       videoErrors: videoErrors
     })
+  },
+
+  // SHARE_ATTR_V1 短剧结果分享：path 带 ref+desc(模板名)，好友落地首页
+  onShareAppMessage: function(res) {
+    var desc = res && res.target && res.target.dataset ? res.target.dataset.desc : ''
+    return {
+      title: shareUtil.getShareTitle(app, desc, 'drama'),
+      path: shareUtil.buildSharePath('/pages/index/index', desc)
+    }
+  },
+
+  onShareTimeline: function() {
+    return {
+      title: shareUtil.getShareTitle(app, '', 'drama'),
+      query: shareUtil.buildShareQuery()
+    }
   }
 })

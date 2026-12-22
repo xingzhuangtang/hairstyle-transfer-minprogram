@@ -19,7 +19,7 @@
     <scroll-view class="suggestions-scroll" scroll-x>
       <view class="suggestions-list">
         <view
-          wx:for="{{suggestions}}"
+          wx:for="{{featuredSuggestions}}"
           wx:key="name"
           class="suggestion-card {{description === item.name ? 'active' : ''}} {{item.is_custom ? 'custom' : ''}}"
           bindtap="selectSuggestion"
@@ -41,6 +41,46 @@
         </view>
       </view>
     </scroll-view>
+    <!-- HAIR_LIB_V1 更多发型：发型库（男/女+分类+搜索+叠加标签，只选不删） -->
+    <view class="hair-lib-toggle" bindtap="toggleHairLib">
+      <text>{{showHairLib ? '收起发型库' : '更多发型（发型库）'}}</text>
+      <text class="hair-lib-arrow">{{showHairLib ? '▲' : '▼'}}</text>
+    </view>
+    <view class="hair-lib" wx:if="{{showHairLib}}">
+      <input class="hair-lib-search" placeholder="搜索发型，如：Buzz、蘑菇头、羊毛卷" value="{{libKeyword}}" bindinput="onLibSearchInput" confirm-type="search" />
+      <view class="hair-lib-genders">
+        <view class="hair-lib-gender {{libGender === '男' ? 'active' : ''}}" bindtap="selectLibGender" data-gender="男">男士</view>
+        <view class="hair-lib-gender {{libGender === '女' ? 'active' : ''}}" bindtap="selectLibGender" data-gender="女">女士</view>
+      </view>
+      <scroll-view class="hair-lib-cats-scroll" scroll-x>
+        <view class="hair-lib-cats">
+          <view wx:for="{{libCategories}}" wx:key="*this" class="hair-lib-cat {{libCategory === item ? 'active' : ''}}" bindtap="selectLibCategory" data-category="{{item}}">{{item}}</view>
+        </view>
+      </scroll-view>
+      <view class="hair-lib-grid" wx:if="{{libItems.length}}">
+        <view wx:for="{{libItems}}" wx:key="name" class="hair-lib-card {{selectedLibName === item.name ? 'active' : ''}}" bindtap="selectLibItem" data-name="{{item.name}}">
+          <image class="hair-lib-thumb" src="/images/icons/robot.png" mode="aspectFit"></image>
+          <text class="hair-lib-name">{{item.name}}</text>
+          <text class="hair-lib-sub">{{item.subcategory}}</text>
+        </view>
+      </view>
+      <view class="hair-lib-empty" wx:else>没有找到这个发型，换个关键词试试</view>
+
+      <view class="hair-lib-tags-head" bindtap="toggleLibTags">
+        <text>叠加标签（刘海 / 剪裁 / 烫发 / 染发，可多选）</text>
+        <text class="hair-lib-arrow">{{showLibTags ? '▲' : '▼'}}</text>
+      </view>
+      <view wx:if="{{showLibTags}}">
+        <view wx:for="{{libTagGroups}}" wx:for-item="group" wx:key="type" class="hair-lib-tag-group">
+          <view class="hair-lib-tag-type">{{group.type}}</view>
+          <view class="hair-lib-tags">
+            <view wx:for="{{group.items}}" wx:key="name" class="hair-lib-tag {{item.selected ? 'active' : ''}}" bindtap="toggleLibTag" data-name="{{item.name}}">{{item.name}}</view>
+          </view>
+        </view>
+        <view class="hair-lib-tip">先选款式，再点标签叠加，描述会自动拼接；再点一次取消。</view>
+      </view>
+    </view>
+
   </view>
 
   <!-- 编辑/添加发型底部面板 -->
@@ -68,10 +108,11 @@
   <!-- 步骤3：描述发型（选完发型再补充想要的感觉） -->
   <view class="section">
     <view class="section-title">{{tInputLabel}}</view>
+    <view wx:if="{{fromShareDesc}}" class="section-tip">{{tShareFromFriendTip}}</view>
     <textarea
       class="description-input"
       placeholder="{{tInputPlaceholder}}"
-      maxlength="100"
+      maxlength="200"
       auto-height
       value="{{description}}"
       bindinput="onDescriptionInput"
@@ -117,16 +158,17 @@
     <view class="result-actions">
       <button class="action-btn save-btn" bindtap="saveResult">{{tSaveResult}}</button>
       <button class="action-btn regen-btn" bindtap="regenerate">{{tRegenerate}}</button>
+      <button class="action-btn share-btn" open-type="share">{{tShareSameStyle}}</button>
     </view>
     <!-- 短剧主角入口 -->
-    <button class="drama-entry-btn" bindtap="toggleDramaPanel">🎬 短剧主角 · 让新发型出演6秒短剧（{{isVip ? 600 : 800}}发丝）</button>
+    <button class="drama-entry-btn" bindtap="toggleDramaPanel">🎬 短剧主角 · 6秒短剧（{{isVip ? 600 : 800}}发丝）</button>
     <view class="drama-panel" wx:if="{{showDramaPanel}}">
       <view class="drama-panel-title">选择短剧场景</view>
       <view class="drama-templates">
         <view wx:for="{{dramaTemplates}}" wx:key="key" class="drama-template {{dramaTemplate === item.key ? 'active' : ''}}" bindtap="selectDramaTemplate" data-key="{{item.key}}">{{item.name}}</view>
       </view>
-      <button class="drama-generate-btn" bindtap="generateDramaVideo" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '生成我的短剧'}}</button>
-      <view class="drama-tip">以你的新发型为主角生成6秒竖屏短剧，生成成功才扣费</view>
+      <button class="drama-generate-btn" bindtap="generateDramaVideo" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '生成我的短剧'}}（消耗{{isVip ? 600 : 800}}发丝）</button>
+      <view class="drama-tip">以你的新发型为主角生成6秒竖屏短剧，生成成功才扣{{isVip ? 600 : 800}}发丝</view>
       
       <!-- 橙色机器人进度条 -->
       <view class="drama-progress-container" wx:if="{{dramaGenerating}}">
@@ -140,6 +182,7 @@
       
       <video wx:if="{{dramaVideoUrl}}" class="drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
       <button wx:if="{{dramaVideoUrl}}" class="drama-save-btn" bindtap="saveDramaVideo">保存短剧到相册</button>
+      <button wx:if="{{dramaVideoUrl}}" class="drama-save-btn" open-type="share" data-share-kind="drama">{{tShareDrama}}</button>
     </view>
   </view>
 

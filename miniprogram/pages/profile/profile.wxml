@@ -184,7 +184,7 @@
       </view>
     </view>
 
-    <!-- 开发者模式和测试工具（仅开发者可见） -->
+    <!-- 管理员入口（仅开发者可见）；旧开发者模式/测试工具/开发者工具面板已删，清除数据并入实验面板 -->
     <view wx:if="{{isDeveloper}}">
       <!-- 客户档案 -->
       <view class="menu-list" style="margin-bottom: 30rpx;">
@@ -219,63 +219,48 @@
         </view>
       </view>
 
-      <view class="developer-section">
-        <view class="developer-title">{{tProfileDeveloperMode}}</view>
-        <view class="developer-card">
-          <view class="developer-row">
-            <text class="developer-label">{{tProfileDevStatus}}</text>
-            <text class="developer-value {{isDeveloper ? 'on' : 'off'}}">{{tProfileDevOn}}</text>
-          </view>
-          <view class="developer-row">
-            <text class="developer-label">{{tProfileDevMethod}}</text>
-            <text class="developer-instructions">{{tProfileDevInstructions}}</text>
-          </view>
-          <button class="toggle-dev-mode-btn" bindtap="onViewDeveloperMode">
-            {{tProfileViewDevMode}}
-          </button>
-        </view>
-      </view>
-
-      <!-- 测试工具（清除数据，模拟新客户） -->
-      <view class="test-section">
-        <view class="test-title">{{tProfileTestTools}}</view>
-        <view class="test-card">
-          <view class="test-row">
-            <text class="test-label">{{tProfileCurrentAccount}}</text>
-            <text class="test-value">{{userInfo.id ? 'QRQM' + userInfo.id + 'FXQY' : tCommonNotLoggedIn}}</text>
-          </view>
-          <view class="test-row">
-            <text class="test-label">{{tProfileUserType}}</text>
-            <text class="test-value">{{userInfo.user_type === 'guest' ? tCommonGuest : userInfo.user_type === 'registered' ? tProfileRegistered : userInfo.member_level === 'vip' ? tProfileVipMember : tCommonUnknown}}</text>
-          </view>
-          <button class="reset-test-btn" bindtap="onResetForTest" loading="{{resetLoading}}">
-            {{tProfileClearData}}
-          </button>
-        </view>
-      </view>
     </view>
 
-    <!-- 开发者工具（仅开发者模式开启时显示） -->
-    <view wx:if="{{isDeveloper}}" class="developer-section">
-      <view class="developer-title">{{tProfileDeveloperTools}}</view>
-      <view class="developer-card">
-        <view class="developer-row">
-          <text class="developer-label">{{tProfileCurrentVipStatus}}</text>
-          <text class="developer-value">{{userInfo.member_level === 'vip' ? tProfileVipMember : tProfileNormalUser}}</text>
-        </view>
-        <view class="developer-row">
-          <text class="developer-label">{{tProfileExpireTime}}</text>
-          <text class="developer-value">{{userInfo.member_expire_at || tProfilePermanent}}</text>
-        </view>
-        <button class="toggle-vip-btn" bindtap="onToggleVip" loading="{{toggleLoading}}">
-          {{userInfo.member_level === 'vip' ? tProfileSwitchToNormal : tProfileSwitchToVip}}
-        </button>
+    <!-- EXPERIMENT_V1 实验面板（仅实验账号+开关开时后端下发 is_experiment） -->
+    <view wx:if="{{isExperiment}}" class="experiment-section">
+      <view class="experiment-title">实验账号</view>
+      <view class="experiment-state">当前：{{userInfo.user_type}} / {{userInfo.member_level}}{{userInfo.member_expire_at ? ' / 到期 ' + userInfo.member_expire_at : ''}} / 剪刀 {{userInfo.scissor_hairs || 0}} / 梳子 {{userInfo.comb_hairs || 0}} / 总余额 {{totalHairs}}</view>
+      <view class="experiment-label">设总余额（梳子，剪刀清零）</view>
+      <view class="experiment-btn-row">
+        <button class="experiment-btn" data-total="264" bindtap="onExperimentBalance" loading="{{experimentLoading}}">264</button>
+        <button class="experiment-btn" data-total="0" bindtap="onExperimentBalance" loading="{{experimentLoading}}">0</button>
+        <button class="experiment-btn" data-total="176" bindtap="onExperimentBalance" loading="{{experimentLoading}}">176</button>
+        <button class="experiment-btn" data-total="1000" bindtap="onExperimentBalance" loading="{{experimentLoading}}">1000</button>
       </view>
+      <view class="experiment-custom-row">
+        <input class="experiment-custom-input" type="number" placeholder="自定义总余额 0-1000000" value="{{experimentCustomBalance}}" bindinput="onExperimentCustomInput" maxlength="7" />
+        <button class="experiment-custom-btn" bindtap="onExperimentCustomBalance" loading="{{experimentLoading}}">确认</button>
+      </view>
+      <view class="experiment-label">分别设卡槽（剪刀 / 梳子）</view>
+      <view class="experiment-custom-row">
+        <input class="experiment-custom-input" type="number" placeholder="剪刀 0-1000000" value="{{experimentScissor}}" bindinput="onExperimentScissorInput" maxlength="7" />
+        <input class="experiment-custom-input" type="number" placeholder="梳子 0-1000000" value="{{experimentComb}}" bindinput="onExperimentCombInput" maxlength="7" />
+        <button class="experiment-custom-btn" bindtap="onExperimentSlots" loading="{{experimentLoading}}">确认</button>
+      </view>
+      <view class="experiment-label">切换身份</view>
+      <view class="experiment-btn-row">
+        <button class="experiment-btn" data-identity="guest" bindtap="onExperimentIdentity" loading="{{experimentLoading}}">游客</button>
+        <button class="experiment-btn" data-identity="registered" bindtap="onExperimentIdentity" loading="{{experimentLoading}}">注册</button>
+        <button class="experiment-btn" data-identity="member" bindtap="onExperimentIdentity" loading="{{experimentLoading}}">会员</button>
+        <button class="experiment-btn" data-identity="expired_member" bindtap="onExperimentIdentity" loading="{{experimentLoading}}">过期会员</button>
+      </view>
+      <button class="experiment-restore-btn" bindtap="onExperimentRestore" loading="{{experimentLoading}}">一键恢复实验前状态</button>
+      <button class="reset-test-btn" bindtap="onResetForTest" loading="{{resetLoading}}">{{tProfileClearData}}</button>
     </view>
 
     <!-- 退出登录按钮 -->
     <view class="logout-btn" bindtap="handleLogout">
       <text>{{tCommonLogout}}</text>
+    </view>
+
+    <!-- DEACTIVATE_FIX_V1 注销账号（低调小字；开发者/实验账号不显示） -->
+    <view wx:if="{{!isDeveloper && !isExperiment}}" class="deactivate-btn" bindtap="handleDeactivate">
+      <text>{{tProfileDeactivateAccount}}</text>
     </view>
   </block>
 </view>

@@ -88,6 +88,9 @@ export function clearAuthInfo() {
   try {
     removeToken()
     removeUserInfo()
+    // SHARE_ATTR_V1 换账号后旧推广码作废；pending 归因保留待登录后补报
+    wx.removeStorageSync('my_referral_code')
+    wx.removeStorageSync('my_referral_code_uid')
     return true
   } catch (e) {
     console.error('清除认证信息失败:', e)

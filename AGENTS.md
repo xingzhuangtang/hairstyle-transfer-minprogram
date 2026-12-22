@@ -32,6 +32,7 @@ python app.py                     # start dev server on port 5003
 - **Module imports are fragile** — `app.py` uses try/except with fallbacks for optional modules. If a module fails to import, the app still starts with reduced functionality. Always verify imports after changes.
 - **Two balance types**: `scissor_hairs` (剪刀卡槽, from purchases) and `comb_hairs` (梳子卡槽, from gifts/bonuses). Many operations consume from both. Guest users only get `comb_hairs`.
 - **Developer mode**: IDs in `DEVELOPER_ACCOUNTS` (from `.env` or `debug_config.py`) bypass normal payment/permission checks. `debug_config.py` is gitignored.
+- **Experiment account (AI agent verification)**: When tang says 「调用实验账号进行功能验证」, follow the AI agent procedure in `docs/实验账号说明.md` （实验开关→设场景→逐功能验证→安全检测→一键恢复→通/不通清单）; never read `.env` secrets, never write experiment IDs into code/GitHub, never enable experiment mode in production.
 - **Image URLs must be public**: Alibaba Cloud AI APIs require publicly accessible URLs. Images are uploaded to Alibaba Cloud OSS before processing.
 - **Celery** is listed in requirements but used only for scheduled tasks (`scheduler.py`). Worker: `celery -A scheduler:make_celery worker --loglevel=info`
 - **Production deploy**: files are scp'd to `139.196.105.33:/opt/hairstyle-transfer-v5.3-release/`

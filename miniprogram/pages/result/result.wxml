@@ -50,6 +50,7 @@
       <image class="btn-icon" src="/images/icons/download.png"></image>
       <text>{{mode === 'sketch' ? tResultSaveSketch : tResultSaveAlbum}}</text>
     </button>
+    <button class="action-btn secondary" open-type="share">{{tShareSameStyle}}</button>
     <button class="action-btn primary" bindtap="goHome">
       <image class="btn-icon" src="/images/icons/home.png"></image>
       <text>{{tResultGoHome}}</text>
@@ -58,7 +59,7 @@
 
   <!-- 素描短剧主角 -->
   <view wx:if="{{mode === 'sketch'}}" class="sketch-drama">
-    <button class="sketch-drama-btn" bindtap="generateSketchDrama" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '🎬 短剧主角 · 让素描人物出演6秒短剧'}}</button>
+    <button class="sketch-drama-btn" bindtap="generateSketchDrama" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '🎬 短剧主角 · 6秒短剧'}}（消耗{{isVip ? 600 : 800}}发丝）</button>
     <view wx:if="{{dramaGenerating}}" class="sketch-drama-progress">
       <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
       <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
@@ -66,6 +67,36 @@
     </view>
     <video wx:if="{{dramaVideoUrl}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
     <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" bindtap="saveDramaVideo">保存短剧到相册</button>
+    <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" open-type="share" data-share-kind="drama">{{tShareDrama}}</button>
+  </view>
+
+  <!-- 发型立体展示 HAIR_SHOWCASE_V1：仅提取发型（无面容），不做短剧 -->
+  <view wx:if="{{mode === 'extract'}}" class="sketch-drama">
+    <button class="sketch-drama-btn" bindtap="generateHairShowcase" disabled="{{dramaGenerating}}">{{dramaGenerating ? '立体展示生成中，请稍候...' : '🎬 发型立体展示 · 360度'}}（消耗{{isVip ? 600 : 800}}发丝）</button>
+    <view wx:if="{{dramaGenerating}}" class="sketch-drama-progress">
+      <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
+      <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
+      <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
+    </view>
+    <video wx:if="{{dramaVideoUrl}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+    <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" bindtap="saveDramaVideo">保存展示视频到相册</button>
+    <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" open-type="share" data-share-kind="drama">{{tShareDrama}}</button>
+  </view>
+
+  <!-- 融合图短剧主角 FUSION_DRAMA_V1 -->
+  <view wx:if="{{mode !== 'sketch' && mode !== 'extract'}}" class="sketch-drama">
+    <view class="drama-templates">
+      <view wx:for="{{dramaTemplates}}" wx:key="value" class="drama-template {{dramaTemplate === item.value ? 'active' : ''}}" bindtap="selectDramaTemplate" data-value="{{item.value}}">{{item.label}}</view>
+    </view>
+    <button class="sketch-drama-btn" bindtap="generateFusionDrama" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '🎬 短剧主角 · 6秒短剧'}}（消耗{{isVip ? 600 : 800}}发丝）</button>
+    <view wx:if="{{dramaGenerating}}" class="sketch-drama-progress">
+      <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
+      <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
+      <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
+    </view>
+    <video wx:if="{{dramaVideoUrl}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+    <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" bindtap="saveDramaVideo">保存短剧到相册</button>
+    <button wx:if="{{dramaVideoUrl}}" class="sketch-drama-save" open-type="share" data-share-kind="drama">{{tShareDrama}}</button>
   </view>
 
   <!-- 提示 -->

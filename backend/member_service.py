@@ -42,9 +42,18 @@ class MemberService:
             'is_expired': is_expired,
             'expire_at': user.member_expire_at.isoformat() if user.member_expire_at else None,
             'remaining_days': remaining_days,
-            'vip_config': self.member_config.get('vip', {})
+            # OLD_COPY_FIX_V1: 不向前端返回折扣率，避免按折扣率算价；
+            # 会员价以专享价目表为准。
+            'vip_config': self._public_vip_config()
         }
     
+    def _public_vip_config(self):
+        cfg = dict(self.member_config.get('vip', {}) or {})
+        privileges = dict(cfg.get('privileges', {}) or {})
+        privileges.pop('service_discount', None)
+        cfg['privileges'] = privileges
+        return cfg
+
     def check_and_send_reminders(self):
         """
         检查并发送会员到期提醒

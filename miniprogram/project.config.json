@@ -66,6 +66,18 @@
       {
         "value": ".tmp",
         "type": "suffix"
+      },
+      {
+        "value": "assets",
+        "type": "folder"
+      },
+      {
+        "value": "upload.js",
+        "type": "file"
+      },
+      {
+        "value": "private.key",
+        "type": "file"
       }
     ],
     "include": []

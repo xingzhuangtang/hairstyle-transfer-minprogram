@@ -303,8 +303,16 @@ Page({
       const newApps = (data.applications || []).map(a => ({
         ...a,
         refundTypeText: a.refund_type === 'recharge' ? this.data.tRaRechargeRefund : this.data.tRaMemberRefund,
-        statusText: a.status === 'pending' ? this.data.tRaStatusPending : a.status === 'approved' ? this.data.tRaStatusApproved : this.data.tRaStatusRejected,
-        statusClass: a.status === 'pending' ? 'status-pending' : a.status === 'approved' ? 'status-approved' : 'status-rejected',
+        statusText: a.status === 'pending' ? this.data.tRaStatusPending
+          : a.status === 'approved' ? this.data.tRaStatusApproved
+          : a.status === 'rejected' ? this.data.tRaStatusRejected
+          : a.status === 'manual' ? '需人工处理'
+          : a.status === 'processing' ? '处理中'
+          : a.status === 'failed' ? '退款失败可重试' : a.status,
+        statusClass: a.status === 'approved' ? 'status-approved'
+          : a.status === 'rejected' ? 'status-rejected' : 'status-pending',
+        canDecide: a.status === 'pending' || a.status === 'failed',
+        canReject: a.status === 'pending' || a.status === 'failed' || a.status === 'manual',
         formattedCreatedAt: this.formatTime(a.created_at),
         formattedApprovedAt: a.approved_at ? this.formatTime(a.approved_at) : null
       }))
@@ -318,6 +326,60 @@ Page({
       wx.showToast({ title: e.message || this.data.tRaLoadFail, icon: 'none' })
     } finally {
       this.setData({ appLoading: false })
+    }
+  },
+
+  // REFUND_FIX_V1: 管理员同意/拒绝（POST 新接口）
+  async onApproveRefund(e) {
+    const id = e.currentTarget.dataset.id
+    const item = this.data.applications.find(a => a.id === id)
+    const res = await new Promise(resolve => wx.showModal({
+      title: '确认同意退款',
+      content: `同意后将先扣回发丝再原路退款 ¥${item && item.actual_refund_amount != null ? item.actual_refund_amount : item.refund_amount}，确认执行？`,
+      success: resolve
+    }))
+    if (!res.confirm) return
+    this._decideRefund(id, 'approve', '')
+  },
+
+  async onRejectRefund(e) {
+    const id = e.currentTarget.dataset.id
+    const res = await new Promise(resolve => wx.showModal({
+      title: '拒绝退款',
+      editable: true,
+      placeholderText: '请填写拒绝原因（必填）',
+      success: resolve
+    }))
+    if (!res.confirm) return
+    const reason = (res.content || '').trim()
+    if (!reason) {
+      wx.showToast({ title: '拒绝必须填写原因', icon: 'none' })
+      return
+    }
+    this._decideRefund(id, 'reject', reason)
+  },
+
+  async _decideRefund(id, action, reason) {
+    try {
+      const token = getToken()
+      const data = await new Promise((resolve, reject) => {
+        wx.request({
+          url: `${API_BASE_URL}/api/admin/refund/applications/${id}/${action}`,
+          method: 'POST',
+          data: action === 'reject' ? { rejection_reason: reason } : {},
+          header: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+          success: (r) => {
+            if (r.statusCode === 200) resolve(r.data)
+            else reject(new Error((r.data && r.data.error) || this.data.tRaOperationFail))
+          },
+          fail: () => reject(new Error(this.data.tRaNetworkFail))
+        })
+      })
+      wx.showToast({ title: action === 'approve' ? '退款已执行' : '已拒绝', icon: 'none', duration: 2000 })
+      this.setData({ appPage: 1, applications: [], appHasMore: true })
+      this.loadApplications(this.data.appStatusFilter)
+    } catch (err) {
+      wx.showToast({ title: err.message || this.data.tRaOperationFail, icon: 'none', duration: 3000 })
     }
   },
 

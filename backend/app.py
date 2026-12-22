@@ -95,9 +95,18 @@ try:
     AUTH_AVAILABLE = True
 except ImportError as e:
     AUTH_AVAILABLE = False
-    # No-op decorator: lets app start without crashing.
-    # Route handlers already guard auth-dependent logic with 'if AUTH_AVAILABLE and DB_AVAILABLE'.
-    login_required = lambda f: f
+    # DEACTIVATE_FIX_V1: fail-closed。auth 导入失败时 login_required
+    # 不再 no-op 放行，统一 503，避免无鉴权裸奔（生成/充值等）。
+    from functools import wraps as _wraps
+
+    def login_required(f):
+        @_wraps(f)
+        def _auth_unavailable(*args, **kwargs):
+            print("DEACTIVATE_FIX_V1 auth 不可用，login_required fail-closed 503")
+            return jsonify({'error': '认证服务不可用',
+                            'code': 'AUTH_UNAVAILABLE'}), 503
+        return _auth_unavailable
+
     HairService = None
     print(f"⚠️  认证和消费模块不可用: {e}")
 
@@ -171,6 +180,26 @@ def get_full_url(relative_path):
         return f"{protocol}://{host}{relative_path}"
     except RuntimeError:
         return f"http://localhost:5003{relative_path}"
+
+
+def _charge_failed_response(consume_result):
+    """CHARGE_ATOMIC_V1: 扣费失败不交付结果——不带 result_url/sketch_url，
+    带 required/available 发丝与引导文案，状态码沿用本文件预检的 400。"""
+    result = consume_result or {}
+    payload = {
+        "success": False,
+        "error": result.get("error", "扣费失败"),
+        "message": result.get("error", "扣费失败"),
+        "code": result.get("code", "CHARGE_FAILED"),
+        "required": result.get("required"),
+        "available": result.get("available"),
+    }
+    for key in ("action", "vip_upgrade_message", "annual_limit_reached"):
+        if result.get(key) is not None:
+            payload[key] = result[key]
+    print(f"CHARGE_ATOMIC_V1 扣费失败不交付: code={payload['code']}, "
+          f"required={payload['required']}, available={payload['available']}")
+    return jsonify(payload), 400
 
 
 # 配置数据库
@@ -667,7 +696,7 @@ def extract_hair():
         # 消费发丝
         task_id = str(uuid.uuid4())
         consume_result = None
-        cost = 4  # 默认值
+        cost = 0  # CHARGE_ATOMIC_V1: 只认实扣，不写死默认价
 
         if AUTH_AVAILABLE and DB_AVAILABLE:
             user = g.current_user
@@ -682,10 +711,9 @@ def extract_hair():
             )
 
             if not consume_result["success"]:
-                print(f"⚠️  消费失败: {consume_result['error']}")
-            else:
-                cost = consume_result["hairs_consumed"]
-                print(f"💰 消费成功: {cost} 发丝")
+                return _charge_failed_response(consume_result)
+            cost = consume_result["hairs_consumed"]
+            print(f"💰 消费成功: {cost} 发丝")
 
         response_data = {
             "success": True,
@@ -987,15 +1015,14 @@ def transfer_hairstyle():
             )
 
             if not consume_result["success"]:
-                # 消费失败，但图片已生成，可以考虑退还或记录
-                print(f"⚠️  消费失败: {consume_result['error']}")
-                # 不返回错误，继续返回结果，但标记消费失败
+                # CHARGE_ATOMIC_V1: 扣费失败不交付已生成图片
+                return _charge_failed_response(consume_result)
 
-            cost = consume_result.get("hairs_consumed", 0)
+            cost = consume_result["hairs_consumed"]
             print(f"💰 实际消费: {cost} 发丝 (服务类型: {actual_service_type})")
         else:
-            # 没有认证系统，使用旧的逻辑
-            cost = 88 if enable_sketch else 40
+            # CHARGE_ATOMIC_V1: 无认证/DB 降级模式未扣费，cost 如实为 0
+            cost = 0
 
         # 构建返回信息
         response_data = {
@@ -1421,9 +1448,12 @@ def generate_ai_hairstyle():
                 original_hair_url=None,
                 customer_image_url=customer_image,
             )
-            cost = consume_result.get("hairs_consumed", 0) if consume_result["success"] else 60
+            if not consume_result["success"]:
+                # CHARGE_ATOMIC_V1: 扣费失败不交付，不再写死 cost=60
+                return _charge_failed_response(consume_result)
+            cost = consume_result["hairs_consumed"]
         else:
-            cost = 60
+            cost = 0
 
         response_data = {
             "success": True,
@@ -1511,6 +1541,7 @@ def generate_drama_video():
         "progress": 0,
         "message": "任务已提交，等待处理",
         "template": template,
+        "style": style,
         "user_id": user.id,
         "image_url": image_url,
         "local_path": local_path,
@@ -1543,7 +1574,7 @@ def generate_drama_video():
                     "created_at": time.time()
                 }, expire_seconds=3600)
 
-                video_filename = f"drama_{task_id[:8]}.mp4"
+                video_filename = f"drama_{uuid.uuid4().hex}.mp4"  # CHARGE_ATOMIC_V1: 完整uuid不可猜，前端只用后端返回URL
                 video_local_path = os.path.join(app.config["RESULT_FOLDER"], video_filename)
                 resp = req.get(video_url_remote, timeout=120)
                 if resp.status_code != 200:
@@ -1554,7 +1585,7 @@ def generate_drama_video():
                 # 使用原始 RunningHub URL（本地文件可能未部署到生产服务器）
                 video_url = video_url_remote
 
-                # 先扣费
+                # 先扣费（DRAMA_CHARGE_V1：consume_hairs 内按 id 重查用户，余额真落库）
                 consume_result = hair_service.consume_hairs(
                     user=user,
                     service_type="drawing_video_creative",
@@ -1563,6 +1594,14 @@ def generate_drama_video():
                     original_hair_url=None,
                     customer_image_url=image_url,
                 )
+                if not consume_result or not consume_result.get("success"):
+                    # DRAMA_CHARGE_V1/CHARGE_ATOMIC_V1 扣费失败拦截：不交付视频、
+                    # 不写成功历史、删本地落盘文件，任务标 failed
+                    try:
+                        os.remove(video_local_path)
+                    except OSError:
+                        pass
+                    raise Exception(f"扣费失败: {(consume_result or {}).get('error', '未知错误')}")
 
                 # 保存短剧历史记录
                 try:
@@ -1584,9 +1623,12 @@ def generate_drama_video():
                         hairs_consumed=hairs_consumed,
                         expire_at=expire_at
                     )
-                    db.session.add(drama_record)
-                    db.session.commit()
-                    logger.info(f"✅ 短剧历史记录已保存: task_id={task_id}")
+                    if DramaHistoryRecord.query.filter_by(task_id=task_id).first():
+                        logger.info(f"DRAMA_CHARGE_V1 短剧历史已存在跳过: task_id={task_id}")
+                    else:
+                        db.session.add(drama_record)
+                        db.session.commit()
+                        logger.info(f"✅ 短剧历史记录已保存: task_id={task_id}")
                 except Exception as e:
                     logger.warning(f"保存短剧历史记录失败: {e}")
                     db.session.rollback()
@@ -1824,7 +1866,7 @@ def add_sketch():
         # 消费发丝
         task_id = str(uuid.uuid4())
         consume_result = None
-        cost = 88  # 默认值（combined类型）
+        cost = 0  # CHARGE_ATOMIC_V1: 只认实扣，不写死默认价
 
         if AUTH_AVAILABLE and DB_AVAILABLE:
             user = g.current_user
@@ -1839,10 +1881,9 @@ def add_sketch():
             )
 
             if not consume_result["success"]:
-                print(f"⚠️  消费失败: {consume_result['error']}")
-            else:
-                cost = consume_result["hairs_consumed"]
-                print(f"💰 消费成功: {cost} 发丝")
+                return _charge_failed_response(consume_result)
+            cost = consume_result["hairs_consumed"]
+            print(f"💰 消费成功: {cost} 发丝")
 
         response_data = {
             "success": True,
@@ -1993,32 +2034,82 @@ if __name__ == "__main__":
 
                     pending_count += 1
 
-                    def run_recovery(tid=task_id, lp=local_path, tpl=template, uid=user_id):
-                        try:
-                            from drama_generator import generate_drama
-                            import requests as req
-                            
-                            logger.info(f"🔄 恢复短剧任务 {tid}")
-                            cache.set(f"drama_task:{tid}", {
-                                "status": "processing",
-                                "progress": 10,
-                                "message": "服务恢复，正在重新生成...",
-                                "template": tpl,
-                                "user_id": uid,
-                                "local_path": lp,
-                                "recovered": True
-                            }, expire_seconds=3600)
+                    def run_recovery(tid=task_id, lp=local_path, tpl=template, uid=user_id,
+                                     sty=task_data.get("style"), img=task_data.get("image_url")):
+                        # DRAMA_CHARGE_V1: 恢复任务与正常任务同路——app_context 内生成、
+                        # 扣费（失败不交付）、写短剧历史，防重启白嫖
+                        with app.app_context():
+                            try:
+                                from drama_generator import generate_drama, DRAMA_TEMPLATES, SKETCH_DRAMA_TEMPLATES
+                                from models import User, DramaHistoryRecord
+                                import requests as req
 
-                            video_url_remote = generate_drama(lp, tpl)
+                                logger.info(f"🔄 恢复短剧任务 {tid}")
+                                fresh_user = User.query.get(uid)
+                                if fresh_user is None:
+                                    raise Exception("用户不存在，恢复任务取消")
+                                hair_service = HairService()
+                                required_hairs = hair_service.calculate_cost(fresh_user, "drawing_video_creative")
+                                if not fresh_user.has_enough_hairs(required_hairs):
+                                    raise Exception(f"余额不足，恢复任务取消（需要 {required_hairs} 发丝，余额 {fresh_user.get_total_hairs()} 发丝）")
 
-                            # 下载视频
-                            video_filename = f"drama_{tid[:8]}_recovered.mp4"
-                            video_local_path = os.path.join(app.config["RESULT_FOLDER"], video_filename)
-                            resp = req.get(video_url_remote, timeout=120)
-                            if resp.status_code == 200:
+                                cache.set(f"drama_task:{tid}", {
+                                    "status": "processing",
+                                    "progress": 10,
+                                    "message": "服务恢复，正在重新生成...",
+                                    "template": tpl,
+                                    "style": sty,
+                                    "user_id": uid,
+                                    "image_url": img,
+                                    "local_path": lp,
+                                    "recovered": True
+                                }, expire_seconds=3600)
+
+                                video_url_remote = generate_drama(lp, tpl, style=sty)
+
+                                video_filename = f"drama_{uuid.uuid4().hex}_recovered.mp4"  # CHARGE_ATOMIC_V1: 完整uuid不可猜
+                                video_local_path = os.path.join(app.config["RESULT_FOLDER"], video_filename)
+                                resp = req.get(video_url_remote, timeout=120)
+                                if resp.status_code != 200:
+                                    raise Exception("短剧视频下载失败")
                                 with open(video_local_path, "wb") as f:
                                     f.write(resp.content)
-                                video_url = get_full_url(f"/static/results/{video_filename}")
+                                video_url = video_url_remote
+
+                                consume_result = hair_service.consume_hairs(
+                                    user=fresh_user,
+                                    service_type="drawing_video_creative",
+                                    task_id=tid,
+                                    result_url=video_url,
+                                    original_hair_url=None,
+                                    customer_image_url=img,
+                                )
+                                if not consume_result or not consume_result.get("success"):
+                                    # CHARGE_ATOMIC_V1: 扣费失败删本地落盘文件、不交付
+                                    try:
+                                        os.remove(video_local_path)
+                                    except OSError:
+                                        pass
+                                    raise Exception(f"扣费失败: {(consume_result or {}).get('error', '未知错误')}")
+
+                                try:
+                                    from datetime import datetime, timedelta
+                                    if not DramaHistoryRecord.query.filter_by(task_id=tid).first():
+                                        template_name = (SKETCH_DRAMA_TEMPLATES.get(sty, {}).get('name') if sty else None) or DRAMA_TEMPLATES.get(tpl, {}).get('name', tpl)
+                                        db.session.add(DramaHistoryRecord(
+                                            user_id=uid,
+                                            task_id=tid,
+                                            video_url=video_url,
+                                            source_image_url=img,
+                                            template=tpl,
+                                            template_name=template_name,
+                                            hairs_consumed=consume_result.get("hairs_consumed", 0),
+                                            expire_at=datetime.now() + timedelta(days=45)
+                                        ))
+                                        db.session.commit()
+                                except Exception as e:
+                                    logger.warning(f"恢复任务保存短剧历史失败: {e}")
+                                    db.session.rollback()
 
                                 cache.set(f"drama_task:{tid}", {
                                     "status": "completed",
@@ -2026,18 +2117,22 @@ if __name__ == "__main__":
                                     "message": "视频生成完成（服务恢复后完成）",
                                     "video_url": video_url,
                                     "template": tpl,
+                                    "style": sty,
                                     "user_id": uid,
-                                    "recovered": True
+                                    "image_url": img,
+                                    "recovered": True,
+                                    "hairs_consumed": consume_result.get("hairs_consumed", 0),
+                                    "remaining_total": consume_result.get("remaining_total")
                                 }, expire_seconds=3600)
                                 logger.info(f"✅ 任务 {tid} 恢复完成")
-                        except Exception as e:
-                            logger.error(f"❌ 任务 {tid} 恢复失败: {e}")
-                            cache.set(f"drama_task:{tid}", {
-                                "status": "failed",
-                                "message": f"恢复失败: {str(e)}",
-                                "template": tpl,
-                                "user_id": uid
-                            }, expire_seconds=3600)
+                            except Exception as e:
+                                logger.error(f"❌ 任务 {tid} 恢复失败: {e}")
+                                cache.set(f"drama_task:{tid}", {
+                                    "status": "failed",
+                                    "message": f"恢复失败: {str(e)}",
+                                    "template": tpl,
+                                    "user_id": uid
+                                }, expire_seconds=3600)
 
                     thread = threading.Thread(target=run_recovery, daemon=True)
                     thread.start()

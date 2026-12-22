@@ -61,81 +61,17 @@ def configure_scheduler(celery, app):
             member_service = MemberService()
             member_service.clean_expired_history_records()
 
-    # 每 30 分钟检查游客 4 小时续赠额度
+    # REVIEW_FIX_V1: 续赠已下线且已从 beat_schedule 移除（不再调度）；函数保留为空操作兼容旧队列消息
     @celery.task
     def check_guest_bonus():
-        """检查并发放游客 4 小时续赠额度"""
-        with app.app_context():
-            from account_service import AccountService
-            from models import GuestBonusRecord, User
-            from datetime import datetime
+        """续赠已下线，不再发放。"""
+        print("OLD_COPY_FIX_V1 续赠任务已下线，跳过")
 
-            # 查找待处理的赠送记录
-            pending_records = GuestBonusRecord.query.filter(
-                GuestBonusRecord.bonus_type == 'auto_renew',
-                GuestBonusRecord.is_completed == False,
-                GuestBonusRecord.next_check_time <= datetime.now()
-            ).all()
-
-            account_service = AccountService()
-            success_count = 0
-            skip_count = 0
-
-            for record in pending_records:
-                user = User.query.get(record.user_id)
-                if not user:
-                    continue
-
-                result = account_service.check_and_grant_guest_bonus(user)
-
-                if result['success']:
-                    success_count += 1
-                    print(f"✅ 游客续赠发放成功：user_id={user.id}, openid={user.openid}, "
-                          f"hairs={result['hairs']}")
-                else:
-                    skip_count += 1
-                    print(f"ℹ️ 游客续赠跳过：user_id={user.id}, reason={result.get('error')}")
-
-            if success_count > 0:
-                print(f"✅ 本次检查共发放 {success_count} 笔游客续赠，跳过 {skip_count} 笔")
-
-    # 每 30 分钟检查普通用户/会员 4 小时续赠额度
+    # REVIEW_FIX_V1: 续赠已下线且已从 beat_schedule 移除（不再调度）；函数保留为空操作兼容旧队列消息
     @celery.task
     def check_registered_bonus():
-        """检查并发放普通用户/会员 4 小时续赠额度"""
-        with app.app_context():
-            from account_service import AccountService
-            from models import UserBonusRecord, User
-            from datetime import datetime
-
-            # 查找待处理的赠送记录
-            pending_records = UserBonusRecord.query.filter(
-                UserBonusRecord.is_completed == False,
-                UserBonusRecord.next_check_time <= datetime.now()
-            ).all()
-
-            account_service = AccountService()
-            success_count = 0
-            skip_count = 0
-
-            for record in pending_records:
-                user = User.query.get(record.user_id)
-                if not user:
-                    continue
-
-                result = account_service.check_and_grant_registered_bonus(user)
-
-                if result['success']:
-                    success_count += 1
-                    print(f"✅ 普通用户/会员续赠发放成功：user_id={user.id}, "
-                          f"user_type={user.member_level}, hairs={result['hairs']}")
-                else:
-                    skip_count += 1
-                    print(f"ℹ️ 普通用户/会员续赠跳过：user_id={user.id}, "
-                          f"reason={result.get('error')}")
-
-            if success_count > 0:
-                print(f"✅ 本次检查共发放 {success_count} 笔普通用户/会员续赠，跳过 {skip_count} 笔")
+        """续赠已下线，不再发放。"""
+        print("OLD_COPY_FIX_V1 续赠任务已下线，跳过")
 
     # 每 5 分钟检查待支付订单（补偿回调丢失）
     @celery.task
@@ -287,16 +223,6 @@ def configure_scheduler(celery, app):
         'clean-history-records': {
             'task': 'scheduler.clean_history_records',
             'schedule': crontab(hour=3, minute=0),
-        },
-        # 每 30 分钟检查游客 4 小时续赠额度
-        'check-guest-bonus': {
-            'task': 'scheduler.check_guest_bonus',
-            'schedule': crontab(minute='*/30'),
-        },
-        # 每 30 分钟检查普通用户/会员 4 小时续赠额度
-        'check-registered-bonus': {
-            'task': 'scheduler.check_registered_bonus',
-            'schedule': crontab(minute='*/30'),
         },
         # 每 5 分钟检查待支付订单（补偿回调丢失）
         'check-pending-recharge-orders': {

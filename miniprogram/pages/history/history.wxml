@@ -65,15 +65,35 @@
         </view>
       </view>
       <view class="item-arrow" bindtap="viewDetail" data-id="{{item.id}}">></view>
-      <view wx:if="{{item.has_sketch}}" class="sketch-drama-area">
-        <button class="sketch-drama-btn" catchtap="makeSketchDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id ? '短剧生成中，请稍候...' : '🎬 用这张素描做短剧'}}</button>
-        <view wx:if="{{dramaGenerating && dramaRecordId === item.id}}" class="sketch-drama-progress">
+      <view wx:if="{{item.result_image_http && item.service_type === 'hair_segment'}}" class="sketch-drama-area">
+        <button class="sketch-drama-btn" catchtap="makeHairShowcase" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'showcase' ? '立体展示生成中，请稍候...' : '🎬 发型立体展示'}} · {{isVip ? 600 : 800}}发丝</button>
+        <view wx:if="{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-progress">
           <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
-        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
-        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存展示视频到相册</button>
+      </view>
+      <view wx:if="{{item.result_image_http && item.service_type !== 'hair_segment'}}" class="sketch-drama-area">
+        <button class="sketch-drama-btn" catchtap="makeResultDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'result' ? '短剧生成中，请稍候...' : '🎬 用这张做短剧'}} · {{isVip ? 600 : 800}}发丝</button>
+        <view wx:if="{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-progress">
+          <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
+          <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
+          <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
+        </view>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
+      </view>
+      <view wx:if="{{item.has_sketch}}" class="sketch-drama-area">
+        <button class="sketch-drama-btn" catchtap="makeSketchDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'sketch' ? '短剧生成中，请稍候...' : '🎬 用这张素描做短剧'}} · {{isVip ? 600 : 800}}发丝</button>
+        <view wx:if="{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-progress">
+          <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
+          <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
+          <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
+        </view>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
       </view>
     </view>
   </view>
