@@ -2,7 +2,7 @@
 
 基于 AI 技术的微信小程序发型迁移应用，支持发型虚拟试戴、素描风格转换等功能。
 
-[![Version](https://img.shields.io/badge/version-V1.24.7-blue)](https://github.com/xingzhuangtang/hairstyle-transfer-minprogram)
+[![Version](https://img.shields.io/badge/version-V1.25.0-blue)](https://github.com/xingzhuangtang/hairstyle-transfer-minprogram)
 [![Security Audit](https://img.shields.io/badge/security-audited-green)](docs/SECURITY_AUDIT.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![WeChat](https://img.shields.io/badge/platform-WeChat-07c160)](https://developers.weixin.qq.com/miniprogram/dev/framework/)
@@ -427,6 +427,50 @@ MIT License
 
 ## 📝 更新日志
 
+### V1.25.0 (2026-12-22)
+
+**退款系统重构 (REFUND_FIX_V1)**
+- ✅ 订单绑定：申请必须关联真实订单，可退额 = min(申请额, 订单实付 - 已退累计)
+- ✅ 通道分流：wechat 走 APIv3 自动退款；wechat_virtual/alipay/unionpay 转人工；developer/experiment 直接拒绝
+- ✅ 原子执行：抢占 processing → 先扣回发丝/取消会员 → 调微信退款 → 失败回滚
+- ✅ 幂等设计：refund_no 由申请 ID 派生，重复审批不双退
+- ✅ 数据库扩展：refund_applications 新增 order_id/order_no/actual_refund_amount/hairs_deducted/refund_no 字段
+
+**实验账号系统 (EXPERIMENT_V1)**
+- ✅ 实验面板：个人页底部显示橙色实验面板，支持余额/身份快捷切换
+- ✅ 快照机制：首次改动前自动保存状态，一键恢复；后端重启后恢复默认
+- ✅ 身份切换：游客/注册/会员/过期会员，不解绑手机，赠送计数清零
+- ✅ 安全隔离：纯环境变量控制，生产关闭后接口 404、面板消失
+
+**注册赠送原子防重 (PROMISE_FIX_V1)**
+- ✅ 条件 UPDATE：只有 registered_bonus_used_count=0 时才能成功，并发只有一个能领到
+- ✅ 事务内发放：绑定手机流程同一事务内调用 register_user(commit=False)
+- ✅ 游客限制：未绑手机的游客（user_type=guest）直接拒绝
+
+**续赠功能下线 (OLD_COPY_FIX_V1)**
+- ✅ 游客/会员 4 小时续赠任务移除，从 beat_schedule 中删除
+- ✅ 接口兼容：check-guest-bonus/check-registered-bonus 返回引导而非发放
+- ✅ 前端弹窗：余额不足时引导注册/充值/开通会员
+
+**安全加固**
+- ✅ proxy/video 添加 @login_required 和 30次/分钟限流
+- ✅ JWT 有效期从 30 天缩短至 7 天，前端静默重登
+- ✅ 删除 AccessKey ID 日志打印
+- ✅ 退款审批接口添加 is_developer() 权限校验
+- ✅ 实验快照添加大小限制（_EXPERIMENT_SNAPSHOT_MAX=10）
+- ✅ 迁移脚本幂等性改造（先查 INFORMATION_SCHEMA）
+
+**前端优化**
+- ✅ 余额不足统一弹窗 (BALANCE_POPUP_V1)：showModal + actionSheet 多选项
+- ✅ 发型库数据 (hairLibrary.js)：100+ 发型数据，支持别名匹配
+- ✅ 分享工具 (share.js)：统一分享逻辑
+- ✅ 国际化更新：en-US/zh-CN 翻译同步
+
+**数据库迁移**
+- ✅ payment_method ENUM 扩展：支持 developer/experiment
+- ✅ consumption_records 唯一约束：(user_id, task_id, service_type) 防并发双扣
+- ✅ refund_applications 字段扩展：order_id/order_no/actual_refund_amount/hairs_deducted/refund_no
+
 ### V1.24.7 (2026-12-21)
 
 **游客模式福利规则调整**
@@ -557,4 +601,4 @@ MIT License
 
 ---
 
-*最后更新：2026-12-21*
+*最后更新：2026-12-22*
