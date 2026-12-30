@@ -14,6 +14,9 @@ import certifi
 from http import HTTPStatus
 import json
 
+from secure_download import (  # SEC_FILE_V1
+    IMAGE_MAX_BYTES, safe_download_to_file, safe_head)
+
 
 class BailianSketchConverter:
     """百炼素描转换器 - 修复版"""
@@ -110,7 +113,6 @@ class BailianSketchConverter:
         }
 
         print(f"✅ 初始化百炼素描转换器(修复版)")
-        print(f"   API Key: {self.api_key[:10]}...")
         print(f"   Endpoint: {self.endpoint}")
 
     def image_to_base64(self, image_path):
@@ -314,8 +316,8 @@ class BailianSketchConverter:
 
                                 # 验证图片 URL 是否可访问（快速 HEAD 请求）- 可选检查
                                 try:
-                                    with httpx.Client(verify=certifi.where(), timeout=10, follow_redirects=True) as client:
-                                        head_response = client.head(image_url)
+                                    # SEC_FILE_V1 结果 URL 白名单 HEAD（重定向逐跳校验）
+                                    head_response = safe_head(image_url, timeout=(5, 10))
                                     if head_response.status_code != 200:
                                         print(
                                             f"   ⚠️ HEAD请求返回 {head_response.status_code}，但将继续尝试下载"
@@ -378,12 +380,10 @@ class BailianSketchConverter:
             print(f"   URL: {result_url[:100]}...")
             print(f"   保存到: {save_path}")
 
-            with httpx.Client(verify=certifi.where(), timeout=120) as client:
-                response = client.get(result_url)
-                response.raise_for_status()
-
-            with open(save_path, "wb") as f:
-                f.write(response.content)
+            # SEC_FILE_V1 百炼结果图白名单安全下载落盘
+            safe_download_to_file(result_url, save_path,
+                                  max_bytes=IMAGE_MAX_BYTES,
+                                  timeout=(10, 120), kind="image")
 
             print(f"   ✅ 下载成功!")
             return True
@@ -404,7 +404,7 @@ def test_converter():
         print("❌ 未设置DASHSCOPE_API_KEY环境变量")
         return
 
-    print(f"✅ API Key已设置: {api_key[:20]}...")
+    print("✅ API Key已设置")
 
     try:
         converter = BailianSketchConverter(api_key)

@@ -88,7 +88,7 @@
 
 .stat-chip.critical { background-color: #fff1f0; }
 .stat-chip.high { background-color: #fff7e6; }
-.stat-chip.new { background-color: #e6f7ff; }
+.stat-chip.new { background-color: #fff7ed; }
 .stat-chip.today { background-color: #f6ffed; }
 
 .stat-num {
@@ -204,8 +204,8 @@
 
 .alert-source {
   font-size: 22rpx;
-  color: #1890ff;
-  background-color: #e6f7ff;
+  color: #f97316;
+  background-color: #fff7ed;
   padding: 4rpx 12rpx;
   border-radius: 20rpx;
 }
@@ -441,8 +441,8 @@
 }
 
 .action-btn.acknowledge {
-  background-color: #e6f7ff;
-  color: #1890ff;
+  background-color: #fff7ed;
+  color: #f97316;
 }
 
 .action-btn.resolve {
@@ -512,7 +512,7 @@
 }
 
 .sub-tab.active {
-  background-color: #1a1a2e;
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
 }
 
@@ -581,7 +581,7 @@
 .fix-exec-btn {
   width: 100%;
   font-size: 26rpx;
-  background-color: #1a1a2e;
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
   border-radius: 30rpx;
   padding: 16rpx 0;
@@ -612,7 +612,7 @@
 .approval-status.expired { background-color: #f5f5f5; color: #999; }
 .approval-status.success { background-color: #f6ffed; color: #52c41a; }
 .approval-status.failed { background-color: #fff1f0; color: #ff4d4f; }
-.approval-status.running { background-color: #e6f7ff; color: #1890ff; }
+.approval-status.running { background-color: #fff7ed; color: #f97316; }
 
 .fix-type-tag {
   font-size: 22rpx;
@@ -669,7 +669,7 @@
 }
 
 .score-circle.excellent { border-color: #52c41a; background-color: #f6ffed; }
-.score-circle.good { border-color: #1890ff; background-color: #e6f7ff; }
+.score-circle.good { border-color: #f97316; background-color: #fff7ed; }
 .score-circle.warning { border-color: #fa8c16; background-color: #fff7e6; }
 .score-circle.critical { border-color: #ff4d4f; background-color: #fff1f0; }
 
@@ -747,7 +747,7 @@
 .analyze-btn {
   width: 100%;
   font-size: 28rpx;
-  background-color: #1a1a2e;
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
   border-radius: 30rpx;
   padding: 20rpx 0;
@@ -946,7 +946,7 @@
 
 .action-btn.submit {
   flex: 2;
-  background-color: #1a1a2e;
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
 }
 
@@ -981,9 +981,9 @@
 
 .category-tag {
   font-size: 22rpx;
-  color: #1890ff;
-  background-color: #e6f7ff;
-  border: 1rpx solid #91d5ff;
+  color: #f97316;
+  background-color: #fff7ed;
+  border: 1rpx solid #fed7aa;
   padding: 4rpx 12rpx;
   border-radius: 6rpx;
   margin-right: 12rpx;

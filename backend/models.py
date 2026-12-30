@@ -14,6 +14,7 @@ from functools import wraps
 from flask import request, jsonify, g
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import Index, UniqueConstraint
+from sqlalchemy.dialects.mysql import TINYINT as MYSQL_TINYINT
 from config import get_config
 
 
@@ -29,6 +30,7 @@ class User(db.Model):
     id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
     openid = db.Column(db.String(128), unique=True, nullable=True, comment='微信openid')
     unionid = db.Column(db.String(128), unique=True, nullable=True, comment='微信unionid')
+    # PHONE_UNIQUE_V1: 一个手机号一个账号（模型 unique 声明不等于存量库已有唯一键，见下 SQL）
     phone = db.Column(db.String(20), unique=True, nullable=True, comment='手机号')
     device_id = db.Column(db.String(64), nullable=True, comment='主设备追踪ID（永不改变）')
     nickname = db.Column(db.String(100), nullable=True, comment='昵称')
@@ -48,7 +50,27 @@ class User(db.Model):
     # SHARE_ATTR_V1: 推广码唯一（注销时置 None，MySQL 多 NULL 不冲突）。
     # 存量 MySQL 模型声明不会自动建约束，先查重复再执行（见 ReferralRelation 处 SQL）。
     referral_code = db.Column(db.String(32), unique=True, nullable=True, comment='用户专属推广码')
+    # LOGIN_IDENTITY_V1 + PHONE_UNIQUE_V1: 存量库补唯一约束（模型声明
+    # 不等于库里有，先查重复、人工核对处理重复行后再加；不要自动合并
+    # 数据——合并已禁用，重复手机号靠特权解绑保留账号后给另一账号换号）。
+    # uk_users_phone 是并发双绑的最后防线：没有它，行锁挡不住同号尚无行
+    # 时的双写幻影，必须在清理重复后尽快补上。原查询/ALTER 如下：
+    #   SELECT openid, COUNT(*) c FROM users WHERE openid IS NOT NULL
+    #     GROUP BY openid HAVING c > 1;
+    #   SELECT unionid, COUNT(*) c FROM users WHERE unionid IS NOT NULL
+    #     GROUP BY unionid HAVING c > 1;
+    #   SELECT phone, COUNT(*) c FROM users WHERE phone IS NOT NULL
+    #     GROUP BY phone HAVING c > 1;
+    #   SHOW INDEX FROM users WHERE Non_unique = 0;
+    #   -- 上面三组都无重复、且对应唯一键不存在时才执行：
+    #   ALTER TABLE users ADD UNIQUE KEY uk_users_openid (openid);
+    #   ALTER TABLE users ADD UNIQUE KEY uk_users_unionid (unionid);
+    #   ALTER TABLE users ADD UNIQUE KEY uk_users_phone (phone);
     referral_count = db.Column(db.Integer, default=0, comment='成功推广人数')
+    # PROMO_V3: 理发师店家渠道标记，管理员开通；店家提现门槛100元，普通推广者10元。
+    # 存量库必须先执行文末 DDL 再重启，否则 ORM 查询 users 新列会报错。
+    is_barber_shop = db.Column(db.Boolean, default=False, comment='理发师店家渠道(PROMO_V3管理员开通)')
+    barber_shop_since = db.Column(db.DateTime, nullable=True, comment='店家渠道开通时间')
     # 访客模式赠送追踪
     guest_bonus_used_count = db.Column(db.Integer, default=0, comment='游客免费额度使用次数')
     last_guest_bonus_time = db.Column(db.DateTime, nullable=True, comment='上次游客赠送时间')
@@ -73,7 +95,7 @@ class User(db.Model):
 
     def to_dict(self):
         """转换为字典"""
-        from auth import is_developer, is_experiment_user
+        from auth import is_admin, is_developer, is_experiment_user
         return {
             'id': self.id,
             'openid': self.openid,
@@ -96,13 +118,18 @@ class User(db.Model):
             'last_guest_bonus_time': self.last_guest_bonus_time.isoformat() if self.last_guest_bonus_time else None,
             'registered_bonus_used_count': self.registered_bonus_used_count,
             'last_registered_bonus_time': self.last_registered_bonus_time.isoformat() if self.last_registered_bonus_time else None,
-            'is_developer': is_developer(self.id),
-            'is_experiment': is_experiment_user(self.id),
-            'experiment_mode': is_experiment_user(self.id),
+            # ACCOUNT_ISOLATION_V1: is_admin 只看 ADMIN_ACCOUNTS 白名单，
+            # 不受开发者开关/APP_ENV 影响；传 self 使已注销账号三项皆 False
+            'is_admin': is_admin(self),
+            'is_developer': is_developer(self),
+            'is_experiment': is_experiment_user(self),
+            'experiment_mode': is_experiment_user(self),
             'cash_balance': float(self.cash_balance),
             'total_referral_earnings': float(self.total_referral_earnings),
             'referral_code': self.referral_code,
             'referral_count': self.referral_count,
+            'is_barber_shop': bool(self.is_barber_shop),
+            'barber_shop_since': self.barber_shop_since.isoformat() if self.barber_shop_since else None,
             'refund_enabled': self.refund_enabled
         }
 
@@ -660,6 +687,11 @@ class ReferralRelation(db.Model):
     status = db.Column(db.Enum('pending', 'active', 'rewarded'), default='pending', comment='状态')
     referee_registered_at = db.Column(db.DateTime, nullable=True, comment='被推广人注册时间')
     commission_paid_at = db.Column(db.DateTime, nullable=True, comment='佣金发放时间')
+    # PROMO_V3 拉新奖励：仅绑定推广关系时尚未绑手机号的新客有资格，
+    # 绑手机号注册时双方各得176发丝，granted_at 条件更新保证只发一次。
+    acquisition_eligible = db.Column(db.Boolean, default=False, comment='拉新176发丝资格(绑定时未绑手机)')
+    acquisition_reward_hairs = db.Column(db.Integer, default=0, comment='拉新奖励发丝(每人)')
+    acquisition_reward_granted_at = db.Column(db.DateTime, nullable=True, comment='拉新奖励发放时间')
     created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
 
     # 关联
@@ -696,6 +728,9 @@ class ReferralRelation(db.Model):
             'status': self.status,
             'referee_registered_at': self.referee_registered_at.isoformat() if self.referee_registered_at else None,
             'commission_paid_at': self.commission_paid_at.isoformat() if self.commission_paid_at else None,
+            'acquisition_eligible': bool(self.acquisition_eligible),
+            'acquisition_reward_hairs': self.acquisition_reward_hairs or 0,
+            'acquisition_reward_granted_at': self.acquisition_reward_granted_at.isoformat() if self.acquisition_reward_granted_at else None,
             'created_at': self.created_at.isoformat()
         }
 
@@ -708,16 +743,24 @@ class CommissionRecord(db.Model):
     user_id = db.Column(db.BigInteger, db.ForeignKey('users.id'), nullable=False, comment='推广人用户ID')
     referee_id = db.Column(db.BigInteger, db.ForeignKey('users.id'), nullable=False, comment='好友用户ID')
     referral_id = db.Column(db.BigInteger, db.ForeignKey('referral_relations.id'), nullable=False, comment='推广关系ID')
-    amount = db.Column(db.Numeric(10, 2), default=0.03, comment='佣金金额(元)')
-    reason = db.Column(db.String(100), default='friend_completed_2_sketches', comment='佣金原因')
-    status = db.Column(db.Enum('pending', 'paid'), default='paid', comment='状态')
+    amount = db.Column(db.Numeric(10, 2), default=0, comment='佣金金额(元,退款扣回为负数)')
+    reason = db.Column(db.String(255), default='promo_v3_payment', comment='佣金原因')
+    status = db.Column(db.Enum('pending', 'paid', 'reversed'), default='paid', comment='状态(reversed=退款扣回)')
+    # PROMO_V3: 实付5%佣金按订单幂等，退款扣回按退款事件幂等。
+    order_no = db.Column(db.String(64), nullable=True, comment='来源订单号')
+    order_type = db.Column(db.String(20), nullable=True, comment='recharge/member')
+    source_amount = db.Column(db.Numeric(10, 2), nullable=True, comment='实付/退款金额基数')
+    commission_rate = db.Column(db.Numeric(5, 4), nullable=True, comment='佣金比例')
+    event_key = db.Column(db.String(128), unique=True, nullable=True, comment='幂等事件键')
     created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
 
     user = db.relationship('User', foreign_keys=[user_id], backref=db.backref('commission_records', lazy='dynamic'))
 
     __table_args__ = (
+        UniqueConstraint('event_key', name='uk_commission_event_key'),
         Index('idx_user_id', 'user_id'),
         Index('idx_referral_id', 'referral_id'),
+        Index('idx_commission_order_no', 'order_no'),
         {'comment': '佣金记录表'}
     )
 
@@ -730,9 +773,30 @@ class CommissionRecord(db.Model):
             'amount': float(self.amount),
             'reason': self.reason,
             'status': self.status,
+            'order_no': self.order_no,
+            'order_type': self.order_type,
+            'source_amount': float(self.source_amount) if self.source_amount is not None else None,
+            'commission_rate': float(self.commission_rate) if self.commission_rate is not None else None,
             'created_at': self.created_at.isoformat()
         }
 
+
+# PROMO_V3 存量库 DDL（必须先在数据库工具执行，再重启后端；新库 create_all 自动建）：
+#   ALTER TABLE users ADD COLUMN is_barber_shop TINYINT(1) NOT NULL DEFAULT 0,
+#     ADD COLUMN barber_shop_since DATETIME NULL;
+#   ALTER TABLE referral_relations ADD COLUMN acquisition_eligible TINYINT(1) NOT NULL DEFAULT 0,
+#     ADD COLUMN acquisition_reward_hairs INT NOT NULL DEFAULT 0,
+#     ADD COLUMN acquisition_reward_granted_at DATETIME NULL;
+#   ALTER TABLE commission_records MODIFY amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+#     MODIFY reason VARCHAR(255) NULL DEFAULT 'promo_v3_payment',
+#     MODIFY status ENUM('pending','paid','reversed') DEFAULT 'paid',
+#     ADD COLUMN order_no VARCHAR(64) NULL, ADD COLUMN order_type VARCHAR(20) NULL,
+#     ADD COLUMN source_amount DECIMAL(10,2) NULL,
+#     ADD COLUMN commission_rate DECIMAL(5,4) NULL,
+#     ADD COLUMN event_key VARCHAR(128) NULL,
+#     ADD UNIQUE KEY uk_commission_event_key (event_key),
+#     ADD INDEX idx_commission_order_no (order_no);
+# 旧素描佣金存量记录保留可查，event_key 为 NULL 不冲突；新规则不再产生旧佣金。
 
 class CashWithdrawalRecord(db.Model):
     """提现记录表"""
@@ -942,9 +1006,66 @@ class UserHairstyleSuggestion(db.Model):
         }
 
 
+class UserHairstylePreference(db.Model):
+    """HAIR_PREF_V1: 用户发型偏好（置顶 + 自定义图标）
+
+    hairstyle_id 格式 lib:<发型名>（前端发型库按名标识）；
+    pin_order 1-5 表示置顶顺序，NULL 表示仅自定义图标、未置顶。
+    存量 MySQL 模型声明不会自动建表，须人工执行建表 DDL 后接口才可用：
+      CREATE TABLE IF NOT EXISTS user_hairstyle_preferences (
+        id BIGINT NOT NULL AUTO_INCREMENT,
+        user_id BIGINT NOT NULL COMMENT '用户ID',
+        hairstyle_id VARCHAR(64) NOT NULL COMMENT 'lib:<发型名>',
+        pin_order TINYINT NULL COMMENT '1-5置顶，NULL仅图标',
+        custom_icon_url VARCHAR(500) NULL COMMENT '自定义图标URL',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+          ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uk_uhp_user_hairstyle (user_id, hairstyle_id),
+        UNIQUE KEY uk_uhp_user_pin (user_id, pin_order),
+        KEY idx_uhp_user_id (user_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户发型偏好';
+    """
+    __tablename__ = 'user_hairstyle_preferences'
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.BigInteger, db.ForeignKey('users.id'), nullable=False, comment='用户ID')
+    hairstyle_id = db.Column(db.String(64), nullable=False, comment='lib:<发型名>')
+    # MySQL 落 TINYINT，其他方言（如本地 sqlite 调试）回退 SMALLINT
+    pin_order = db.Column(
+        db.SmallInteger().with_variant(MYSQL_TINYINT, 'mysql'),
+        nullable=True, comment='1-5置顶，NULL仅图标')
+    custom_icon_url = db.Column(db.String(500), nullable=True, comment='自定义图标URL')
+    created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
+
+    user = db.relationship('User', backref=db.backref('hairstyle_preferences', lazy='dynamic'))
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'hairstyle_id', name='uk_uhp_user_hairstyle'),
+        UniqueConstraint('user_id', 'pin_order', name='uk_uhp_user_pin'),
+        Index('idx_uhp_user_id', 'user_id'),
+        {'comment': '用户发型偏好'}
+    )
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'hairstyle_id': self.hairstyle_id,
+            'pin_order': self.pin_order,
+            'custom_icon_url': self.custom_icon_url,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+
 # ==================== 认证服务 ====================
 # DEACTIVATE_FIX_V1: 以下 AuthService/login_required/developer_required 为死代码，
 # 现行实现以 auth.py 为准；仍同步注销拦截，防止被误 import 后绕过。
+# ACCOUNT_ISOLATION_V1: 死代码同步 is_admin/admin_required、get_current_user
+# 注销收口（返回 None + g 标记）；本文件无手机号登录通道。
 
 class AuthService:
     """认证服务"""
@@ -975,7 +1096,16 @@ class AuthService:
             return None
 
     def get_current_user(self):
-        """获取当前登录用户"""
+        """获取当前登录用户（ACCOUNT_ISOLATION_V1 死代码同步 auth.py 口径）。
+
+        已注销返回 None 并置 g.account_deactivated/g.deactivated_user_id，
+        装饰器凭标记回 403 ACCOUNT_DEACTIVATED。
+        """
+        try:
+            g.account_deactivated = False
+            g.deactivated_user_id = None
+        except Exception:
+            pass
         token = request.headers.get("Authorization", "").replace("Bearer ", "")
         if not token:
             return None
@@ -989,6 +1119,14 @@ class AuthService:
             return None
 
         user = User.query.get(user_id)
+        if user is not None and getattr(user, "is_deactivated", False):
+            try:
+                g.account_deactivated = True
+                g.deactivated_user_id = user.id
+            except Exception:
+                pass
+            print(f"ACCOUNT_ISOLATION_V1 models死代码 get_current_user 注销收口: user_id={user.id}")
+            return None
         return user
 
     def wechat_login(self, code, device_info=None, nickname=None, avatar_url=None):
@@ -1017,8 +1155,16 @@ class AuthService:
             openid = f"test_openid_{code}"
             unionid = None
 
-        # 查找用户
+        # LOGIN_IDENTITY_V1: 死代码同步查找顺序 openid -> unionid
         user = User.query.filter_by(openid=openid).first()
+        login_reason = "openid_hit" if user else None
+        if not user and unionid:
+            user = User.query.filter_by(unionid=unionid).first()
+            if user:
+                user.openid = openid
+                login_reason = "unionid_hit"
+        print(f"LOGIN_IDENTITY_V1 login_reason={login_reason or 'new_guest'} "
+              f"user_id={getattr(user, 'id', None)}")
 
         # DEACTIVATE_FIX_V1: 死代码同步拦截已注销重登
         if user and user.is_deactivated:
@@ -1090,12 +1236,10 @@ def login_required(f):
         user = auth_service.get_current_user()
 
         if not user:
+            # ACCOUNT_ISOLATION_V1: 注销 token 403，普通未登录 401
+            if current_account_deactivated():
+                return account_deactivated_response()
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
-
-        # 检查是否注销（DEACTIVATE_FIX_V1: code 与 auth.py 统一）
-        if user.is_deactivated:
-            print(f"DEACTIVATE_FIX_V1 models死代码login_required拦截: user_id={user.id}")
-            return jsonify({"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}), 403
 
         g.current_user = user
         return f(*args, **kwargs)
@@ -1104,8 +1248,20 @@ def login_required(f):
 
 
 def register_user(openid=None, unionid=None, phone=None, nickname=None, avatar_url=None):
-    """注册新用户（赠送1000头发丝）"""
+    """注册新用户（赠送1000头发丝）
+
+    PHONE_UNIQUE_V1 死代码同步：phone 已被占用（含多行）直接抛错，
+    不建第二个同号账号、不合并。现行绑手机逻辑在 auth.py
+    _bind_phone_unique / unbind_phone，此处勿新增绑号/合并/解绑逻辑。
+    """
     from config import INITIAL_BONUS_HAIR_COUNT
+    from sqlalchemy.exc import IntegrityError
+
+    if phone:
+        phone_users = User.query.filter_by(phone=phone).all()
+        if phone_users:
+            print(f"PHONE_UNIQUE_V1 models死代码拒绝重复手机号建号 count={len(phone_users)}")
+            raise ValueError("PHONE_ALREADY_BOUND: 该手机号已绑定其他账号")
 
     user = User(
         openid=openid,
@@ -1117,7 +1273,12 @@ def register_user(openid=None, unionid=None, phone=None, nickname=None, avatar_u
         comb_hairs=0,
     )
     db.session.add(user)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        print("PHONE_UNIQUE_V1 models死代码建号唯一键冲突")
+        raise ValueError("PHONE_ALREADY_BOUND: 该手机号已绑定其他账号")
     return user
 
 
@@ -1132,7 +1293,63 @@ def grant_guest_initial_bonus(user_id, hairs=176):
     return True
 
 
-# ==================== 开发者权限 ====================
+# ==================== 管理员 / 开发者权限 ====================
+# ACCOUNT_ISOLATION_V1 死代码同步：口径与 auth.py 一致，现行请 import auth。
+
+def current_account_deactivated():
+    """本次请求 token 对应账号是否已注销（get_current_user 置的 g 标记）。"""
+    try:
+        return bool(g.get("account_deactivated"))
+    except Exception:
+        return False
+
+
+def account_deactivated_response():
+    return jsonify({"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}), 403
+
+
+def _resolve_user_id(user_or_id):
+    if user_or_id is None:
+        user = AuthService().get_current_user()
+        if not user:
+            return None, current_account_deactivated()
+        return user.id, False
+    if hasattr(user_or_id, "id"):
+        return user_or_id.id, bool(getattr(user_or_id, "is_deactivated", False))
+    try:
+        return int(user_or_id), False
+    except (TypeError, ValueError):
+        return None, False
+
+
+def is_admin(user_or_id=None):
+    """管理员：只看 ADMIN_ACCOUNTS 白名单，不受开发者开关/APP_ENV 影响。"""
+    from config import ADMIN_ACCOUNTS
+    if not ADMIN_ACCOUNTS:
+        return False
+    user_id, deactivated = _resolve_user_id(user_or_id)
+    if user_id is None or deactivated:
+        return False
+    return user_id in ADMIN_ACCOUNTS
+
+
+def admin_required(f):
+    """管理员装饰器：非管理员（含未登录）404，注销 token 403。"""
+
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        user = AuthService().get_current_user()
+        if not user:
+            if current_account_deactivated():
+                return account_deactivated_response()
+            return jsonify({"error": "Not Found", "code": 404}), 404
+        if not is_admin(user):
+            return jsonify({"error": "Not Found", "code": 404}), 404
+        g.current_user = user
+        return f(*args, **kwargs)
+
+    return decorated_function
+
 
 def is_developer_mode_enabled():
     """判断开发者模式是否已启用"""
@@ -1141,7 +1358,7 @@ def is_developer_mode_enabled():
 
 
 def is_developer(user_id=None):
-    """判断是否为开发者测试账号"""
+    """判断是否为开发者测试账号（有效开关+名单；接受 user 对象/id/None）。"""
     from config import DEVELOPER_ACCOUNTS
 
     if not is_developer_mode_enabled():
@@ -1150,14 +1367,10 @@ def is_developer(user_id=None):
     if not DEVELOPER_ACCOUNTS:
         return False
 
-    if user_id is None:
-        auth_service = AuthService()
-        user = auth_service.get_current_user()
-        if not user:
-            return False
-        user_id = user.id
-
-    return user_id in DEVELOPER_ACCOUNTS
+    resolved_id, deactivated = _resolve_user_id(user_id)
+    if resolved_id is None or deactivated:
+        return False
+    return resolved_id in DEVELOPER_ACCOUNTS
 
 
 def developer_required(f):
@@ -1169,12 +1382,9 @@ def developer_required(f):
         user = auth_service.get_current_user()
 
         if not user:
+            if current_account_deactivated():
+                return account_deactivated_response()
             return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
-
-        # DEACTIVATE_FIX_V1: 死代码同步注销拦截
-        if user.is_deactivated:
-            print(f"DEACTIVATE_FIX_V1 models死代码developer_required拦截: user_id={user.id}")
-            return jsonify({"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}), 403
 
         if not is_developer(user.id):
             return jsonify({"error": "此功能仅限开发者账号使用", "code": 403}), 403
@@ -1195,9 +1405,119 @@ def is_experiment_user(user_id=None):
     from config import EXPERIMENT_USER_IDS
     if not is_experiment_mode_enabled() or not EXPERIMENT_USER_IDS:
         return False
-    if user_id is None:
-        user = AuthService().get_current_user()
-        if not user:
-            return False
-        user_id = user.id
-    return user_id in EXPERIMENT_USER_IDS
+    resolved_id, deactivated = _resolve_user_id(user_id)
+    if resolved_id is None or deactivated:
+        return False
+    return resolved_id in EXPERIMENT_USER_IDS
+
+
+class Announcement(db.Model):
+    """ANNOUNCE_V1: 系统公告（管理员发布，客户首页/公告页可见）
+
+    存量 MySQL 须人工执行建表 DDL 后接口才可用（未建表时客户接口返回空列表）：
+      CREATE TABLE IF NOT EXISTS announcements (
+        id BIGINT NOT NULL AUTO_INCREMENT,
+        title VARCHAR(200) NOT NULL,
+        content TEXT NOT NULL,
+        title_en VARCHAR(200) NULL,
+        content_en TEXT NULL,
+        is_pinned TINYINT(1) NOT NULL DEFAULT 0,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        starts_at DATETIME NULL,
+        expires_at DATETIME NULL,
+        created_by BIGINT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        KEY idx_announce_active (is_active, is_pinned, created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统公告';
+      CREATE TABLE IF NOT EXISTS announcement_reads (
+        id BIGINT NOT NULL AUTO_INCREMENT,
+        user_id BIGINT NOT NULL,
+        announcement_id BIGINT NOT NULL,
+        read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uk_announce_read (user_id, announcement_id),
+        KEY idx_announce_read_user (user_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='公告已读';
+    """
+    __tablename__ = 'announcements'
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    title = db.Column(db.String(200), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    title_en = db.Column(db.String(200), nullable=True)
+    content_en = db.Column(db.Text, nullable=True)
+    is_pinned = db.Column(db.Boolean, default=False)
+    is_active = db.Column(db.Boolean, default=True)
+    starts_at = db.Column(db.DateTime, nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=True)
+    created_by = db.Column(db.BigInteger, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.now)
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self, is_read=False):
+        return {
+            'id': self.id, 'title': self.title, 'content': self.content,
+            'title_en': self.title_en, 'content_en': self.content_en,
+            'is_pinned': bool(self.is_pinned), 'is_active': bool(self.is_active),
+            'is_read': bool(is_read),
+            'starts_at': self.starts_at.isoformat() if self.starts_at else None,
+            'expires_at': self.expires_at.isoformat() if self.expires_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AnnouncementRead(db.Model):
+    """ANNOUNCE_V1: 公告已读记录"""
+    __tablename__ = 'announcement_reads'
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.BigInteger, nullable=False)
+    announcement_id = db.Column(db.BigInteger, nullable=False)
+    read_at = db.Column(db.DateTime, default=datetime.now)
+
+
+class GenerationResultCache(db.Model):
+    """RESULT_CACHE_V1: 生成结果缓存库（一句话/迁移/提取/素描/
+    手绘视频/发型立体展示）。
+
+    相同输入（按用户隔离，cache_key 含 user_id 与输入指纹）命中给
+    旧结果、不调上游 API，扣费仍走 consume_hairs/bundle 正常扣；
+    前端传 force_regenerate=true 绕过并覆盖。短剧主角/素描短剧
+    （随机剧情）不进本表；扫描/TTS 已自带缓存且免费。
+    表由 result_cache 首次使用时 __table__.create(checkfirst=True)
+    自建，无需人工 DDL；自建失败 fail-open 当未命中，不挡生成。
+    存量库等价 DDL（仅供核对，不必手工执行）：
+      CREATE TABLE IF NOT EXISTS generation_result_cache (
+        cache_key VARCHAR(64) NOT NULL,
+        user_id BIGINT NOT NULL,
+        service_type VARCHAR(32) NOT NULL,
+        result_url VARCHAR(500) NOT NULL,
+        sketch_url VARCHAR(500) NULL,
+        extra_json TEXT NULL,
+        hit_count INT NOT NULL DEFAULT 0,
+        last_hit_at DATETIME NULL,
+        created_at DATETIME NULL,
+        updated_at DATETIME NULL,
+        PRIMARY KEY (cache_key),
+        KEY idx_grc_user_service (user_id, service_type)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='生成图结果缓存';
+    """
+    __tablename__ = 'generation_result_cache'
+
+    cache_key = db.Column(db.String(64), primary_key=True, comment='输入指纹key(含user_id)')
+    user_id = db.Column(db.BigInteger, nullable=False, comment='用户ID(按用户隔离)')
+    service_type = db.Column(db.String(32), nullable=False, comment='ai_hairstyle/face_merge/combined/hair_segment')
+    result_url = db.Column(db.String(500), nullable=False, comment='结果图URL')
+    sketch_url = db.Column(db.String(500), nullable=True, comment='素描图URL(combined)')
+    extra_json = db.Column(db.Text, nullable=True, comment='响应附加信息JSON')
+    hit_count = db.Column(db.Integer, default=0, nullable=False, comment='命中次数')
+    last_hit_at = db.Column(db.DateTime, nullable=True, comment='最近命中时间')
+    created_at = db.Column(db.DateTime, default=datetime.now, comment='创建时间')
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
+
+    __table_args__ = (
+        Index('idx_grc_user_service', 'user_id', 'service_type'),
+        {'comment': '生成图结果缓存'}
+    )

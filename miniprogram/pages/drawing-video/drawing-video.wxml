@@ -15,7 +15,7 @@
         controls="{{false}}"
         enable-play-gesture="{{false}}"
         show-fullscreen-btn="{{false}}"
-        object-fit="cover"
+        object-fit="contain"
         binderror="onVideoError"
         bindloadedmetadata="onTransitionVideoLoaded">
       </video>

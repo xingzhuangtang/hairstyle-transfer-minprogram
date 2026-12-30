@@ -1,0 +1,19 @@
+/* pages/announcement/announcement.wxss ANNOUNCE_V1 */
+.ann-container { min-height: 100vh; background: #fff7ed; padding: 24rpx; box-sizing: border-box; }
+.ann-admin { background: #ffffff; border: 2rpx solid #fed7aa; border-radius: 20rpx; padding: 24rpx; margin-bottom: 24rpx; }
+.ann-admin-title { font-size: 32rpx; font-weight: bold; color: #9a3412; display: block; margin-bottom: 16rpx; }
+.ann-input { border: 1rpx solid #e5e7eb; border-radius: 12rpx; padding: 16rpx; margin-bottom: 16rpx; font-size: 28rpx; }
+.ann-textarea { border: 1rpx solid #e5e7eb; border-radius: 12rpx; padding: 16rpx; margin-bottom: 16rpx; font-size: 28rpx; width: 100%; box-sizing: border-box; min-height: 140rpx; }
+.ann-row { display: flex; justify-content: space-between; align-items: center; font-size: 28rpx; color: #374151; margin-bottom: 16rpx; }
+.ann-days { border: 1rpx solid #e5e7eb; border-radius: 12rpx; padding: 8rpx 16rpx; width: 140rpx; text-align: center; }
+.ann-publish { background: linear-gradient(135deg, #ff9a3d, #f97316); color: #ffffff; border-radius: 999rpx; font-size: 30rpx; }
+.ann-empty { text-align: center; color: #9ca3af; font-size: 28rpx; padding: 80rpx 0; }
+.ann-card { background: #ffffff; border-radius: 20rpx; padding: 24rpx; margin-bottom: 20rpx; box-shadow: 0 4rpx 16rpx rgba(249,115,22,0.08); }
+.ann-card-head { display: flex; align-items: center; gap: 12rpx; margin-bottom: 12rpx; }
+.ann-pin { background: #f97316; color: #ffffff; font-size: 22rpx; padding: 2rpx 14rpx; border-radius: 999rpx; }
+.ann-title { font-size: 32rpx; font-weight: bold; color: #1f2937; flex: 1; }
+.ann-unread { color: #f97316; font-size: 22rpx; }
+.ann-content { font-size: 28rpx; color: #4b5563; line-height: 1.6; display: block; white-space: pre-wrap; }
+.ann-card-foot { display: flex; justify-content: space-between; margin-top: 16rpx; }
+.ann-date { font-size: 24rpx; color: #9ca3af; }
+.ann-delete { font-size: 24rpx; color: #dc2626; }

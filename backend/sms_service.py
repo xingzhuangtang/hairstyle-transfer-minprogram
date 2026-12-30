@@ -5,7 +5,9 @@
 使用阿里云短信服务发送验证码
 """
 
-import random
+import hmac
+import secrets
+import threading
 import time
 from datetime import datetime, timedelta
 from alibabacloud_dysmsapi20170525.client import Client as DysmsClient
@@ -15,8 +17,21 @@ from alibabacloud_dysmsapi20170525 import models as dysms_models
 from config import get_config
 
 
+def _mask_phone(phone):
+    """ENTRY_FIX_V1 日志脱敏：手机号只留前 3 后 4。"""
+    s = str(phone or "")
+    return f"{s[:3]}****{s[-4:]}" if len(s) >= 7 else "***"
+
+
 class SMSService:
     """短信服务"""
+
+    # ENTRY_FIX_V1: 验错上限，达到即作废当前验证码（须重新发送）
+    MAX_VERIFY_ATTEMPTS = 5
+    # ENTRY_FIX_V1: 同手机号发送间隔（秒），Redis/内存双查
+    SEND_INTERVAL_SECONDS = 60
+    _shared_code_cache = {}
+    _shared_lock = threading.Lock()
 
     def __init__(self):
         self.config = get_config()
@@ -64,8 +79,10 @@ class SMSService:
             print(f"⚠️ Redis连接失败，使用内存缓存: {e}")
             self.redis_client = None
 
-        # 初始化内存缓存（备用）
-        self.code_cache = {}
+        # ENTRY_FIX_V1: 内存缓存必须跨实例共享（每请求新建 SMSService，
+        # 实例级 dict 会让发送间隔/内存校验永远查不到）。Redis 为主存，
+        # 内存为单进程备用；多 worker 时以 Redis 为准。
+        self.code_cache = SMSService._shared_code_cache
 
         # 缓存短信客户端（避免每次发送都创建新连接）
         self._sms_client = None
@@ -82,222 +99,268 @@ class SMSService:
 
     def generate_code(self):
         """生成6位验证码"""
-        return str(random.randint(100000, 999999))
+        # ENTRY_FIX_V1: 密码学安全随机，不用 random 猜种子
+        return str(secrets.randbelow(900000) + 100000)
+
+    # ---------- ENTRY_FIX_V1 存储层（Redis 主存 + 内存备用双写双删） ----------
+
+    def _store_code(self, cache_key, code, send_time, expire_time):
+        """双写验证码并重置验错计数；新码覆盖旧码，旧码立即失效。"""
+        stored = False
+        if self.redis_client:
+            try:
+                self.redis_client.hset(cache_key, mapping={
+                    "code": code,
+                    "send_time": str(send_time),
+                    "expire_time": expire_time.isoformat(),
+                    "attempts": "0",
+                })
+                self.redis_client.expire(
+                    cache_key, int(self.code_expire_minutes * 60))
+                stored = True
+            except Exception as e:
+                print(f"ENTRY_FIX_V1 sms_redis_store_failed "
+                      f"error_type={type(e).__name__}", flush=True)
+        with SMSService._shared_lock:
+            self.code_cache[cache_key] = {
+                "code": code,
+                "send_time": send_time,
+                "expire_time": expire_time,
+                "attempts": 0,
+            }
+        return stored
+
+    def _delete_code(self, cache_key):
+        """双删：消费/锁定/过期后 Redis 与内存都不留可重放副本。"""
+        if self.redis_client:
+            try:
+                self.redis_client.delete(cache_key)
+            except Exception:
+                pass
+        with SMSService._shared_lock:
+            self.code_cache.pop(cache_key, None)
+
+    def _last_send_time(self, cache_key):
+        """最近一次发送时间戳（Redis 优先，异常/无记录时查内存）。"""
+        if self.redis_client:
+            try:
+                value = self.redis_client.hget(cache_key, "send_time")
+                if value:
+                    return float(value)
+            except Exception:
+                pass
+        with SMSService._shared_lock:
+            item = self.code_cache.get(cache_key)
+            return item["send_time"] if item else None
 
     def send_code(self, phone):
         """
-        发送短信验证码
-
-        Args:
-            phone: 手机号
+        发送短信验证码（ENTRY_FIX_V1：同号 60 秒间隔双查、日志脱敏，
+        验证码/手机号原文永不进日志，含开发测试模式）。
 
         Returns:
             dict: {success, error, expire_time}
         """
+        phone = str(phone or "").strip()
         try:
-            # 检查发送频率（1分钟内只能发送1次）
             cache_key = f"sms:{phone}"
-            if cache_key in self.code_cache:
-                last_send_time = self.code_cache[cache_key]["send_time"]
-                if time.time() - last_send_time < 60:
-                    return {"success": False, "error": "发送过于频繁，请稍后再试"}
+            last_send_time = self._last_send_time(cache_key)
+            if (last_send_time is not None
+                    and time.time() - last_send_time
+                    < self.SEND_INTERVAL_SECONDS):
+                print(f"ENTRY_FIX_V1 sms_send_too_frequent "
+                      f"phone={_mask_phone(phone)}", flush=True)
+                return {"success": False, "error": "发送过于频繁，请稍后再试"}
 
-            # 生成验证码
             code = self.generate_code()
+            expire_time = datetime.now() + timedelta(
+                minutes=self.code_expire_minutes)
 
-            # 开发环境测试模式：如果未配置短信，直接在日志显示验证码
-            if (
-                not self.access_key_id
-                or not self.access_key_secret
-                or self.access_key_id == "your-access-key-id"
-            ):
-                # 测试模式：不发送短信，直接缓存验证码到Redis
-                expire_time = datetime.now() + timedelta(
-                    minutes=self.code_expire_minutes
-                )
-
-                # 使用Redis存储
-                if self.redis_client:
-                    expire_seconds = int(self.code_expire_minutes * 60)
-                    self.redis_client.hset(
-                        cache_key,
-                        mapping={
-                            "code": code,
-                            "send_time": str(time.time()),
-                            "expire_time": expire_time.isoformat(),
-                        },
-                    )
-                    self.redis_client.expire(cache_key, expire_seconds)
-                    print(f"✅ Redis存储验证码成功: phone={phone}, code={code}")
-                else:
-                    # 备用内存缓存
-                    self.code_cache[cache_key] = {
-                        "code": code,
-                        "send_time": time.time(),
-                        "expire_time": expire_time,
-                    }
-                    print(f"✅ 内存存储验证码成功: phone={phone}, code={code}")
-
-                print(f"\n{'=' * 60}")
-                print(f"🧪 开发环境测试模式")
-                print(f"📱 手机号: {phone}")
-                print(f"🔐 验证码: {code}")
-                print(f"⏰ 有效期: {self.code_expire_minutes}分钟")
-                print(f"{'=' * 60}\n")
-
+            # 开发环境测试模式：未配置短信时不真发，只缓存验证码。
+            # ENTRY_FIX_V1: 不再把验证码打印到日志（日志泄漏即账号接管）。
+            if (not self.access_key_id
+                    or not self.access_key_secret
+                    or self.access_key_id == "your-access-key-id"):
+                self._store_code(cache_key, code, time.time(), expire_time)
+                print(f"ENTRY_FIX_V1 sms_test_mode_stored "
+                      f"phone={_mask_phone(phone)} "
+                      f"expire_minutes={self.code_expire_minutes}",
+                      flush=True)
                 return {
                     "success": True,
                     "expire_time": expire_time.isoformat(),
                     "test_mode": True,
-                    # 生产环境不返回验证码，只在前端提示"验证码已发送"
-                    # 开发者可在后端日志查看验证码用于调试
                 }
 
-            # 生产环境：发送真实短信
+            # 生产环境：发送真实短信，成功后才缓存（失败不留可用码）
             client = self._create_client()
-
             send_sms_request = dysms_models.SendSmsRequest(
                 sign_name=self.sign_name,
                 template_code=self.template_code,
                 phone_numbers=phone,
                 template_param=f'{{"code":"{code}"}}',
             )
-
             runtime = util_models.RuntimeOptions()
             response = client.send_sms_with_options(send_sms_request, runtime)
 
             if response.body.code == "OK":
-                # 缓存验证码（同时存 Redis 和内存）
-                expire_time = datetime.now() + timedelta(
-                    minutes=self.code_expire_minutes
-                )
-
-                # 使用 Redis 存储
-                if self.redis_client:
-                    expire_seconds = int(self.code_expire_minutes * 60)
-                    self.redis_client.hset(
-                        cache_key,
-                        mapping={
-                            "code": code,
-                            "send_time": str(time.time()),
-                            "expire_time": expire_time.isoformat(),
-                        },
-                    )
-                    self.redis_client.expire(cache_key, expire_seconds)
-
-                # 备用内存缓存
-                self.code_cache[cache_key] = {
-                    "code": code,
-                    "send_time": time.time(),
-                    "expire_time": expire_time,
-                }
-
-                print(f"✅ 短信发送成功: phone={phone}, code={code}")
-
+                self._store_code(cache_key, code, time.time(), expire_time)
+                print(f"ENTRY_FIX_V1 sms_sent phone={_mask_phone(phone)}",
+                      flush=True)
                 return {"success": True, "expire_time": expire_time.isoformat()}
-            else:
-                print(
-                    f"❌ 短信发送失败: {response.body.code} - {response.body.message}"
-                )
-                return {"success": False, "error": response.body.message}
+            print(f"ENTRY_FIX_V1 sms_send_failed "
+                  f"phone={_mask_phone(phone)} "
+                  f"provider_code={response.body.code}", flush=True)
+            return {"success": False, "error": response.body.message}
 
         except Exception as e:
-            print(f"❌ 短信发送异常: {e}")
-            return {"success": False, "error": str(e)}
+            print(f"ENTRY_FIX_V1 sms_send_error phone={_mask_phone(phone)} "
+                  f"error_type={type(e).__name__}", flush=True)
+            return {"success": False, "error": "验证码发送失败，请稍后再试"}
 
-    def verify_code(self, phone, code):
+    def verify_code(self, phone, code, consume=True):
         """
-        验证验证码
-
-        Args:
-            phone: 手机号
-            code: 验证码
-
-        Returns:
-            bool: 验证是否成功
+        验证验证码（ENTRY_FIX_V1 防爆破）：
+        - 过期先判并作废，不计验错；
+        - 验错计数（Redis HINCRBY 原子递增 / 内存锁内递增），
+          达到 MAX_VERIFY_ATTEMPTS 立即作废当前码，须重新发送；
+        - consume=False 仅预检：验对不消费（绑手机被占用拒绝时
+          不浪费验证码的现行逻辑不变），验错照样计数；
+        - 验对且 consume=True 双删，一次性使用不可重放；
+        - 日志只记脱敏手机号与计数，不记输入/缓存的验证码原文。
         """
+        phone = str(phone or "").strip()
+        code = str(code or "").strip()
+        cache_key = f"sms:{phone}"
         try:
-            cache_key = f"sms:{phone}"
-
-            # 首先尝试从Redis获取
+            # Redis 主存；Redis 异常时回退内存（双删保证无重放副本）
+            redis_data = None
+            redis_failed = False
             if self.redis_client:
-                cached_data = self.redis_client.hgetall(cache_key)
+                try:
+                    redis_data = self.redis_client.hgetall(cache_key) or None
+                except Exception as e:
+                    redis_failed = True
+                    print(f"ENTRY_FIX_V1 sms_redis_verify_failed "
+                          f"phone={_mask_phone(phone)} "
+                          f"error_type={type(e).__name__}", flush=True)
 
-                if not cached_data:
-                    print(f"❌ Redis验证码不存在: phone={phone}")
-                    return False
-
-                # 检查验证码是否正确
-                cached_code = cached_data.get("code", "")
-                if cached_code != code:
-                    print(
-                        f"❌ 验证码错误: phone={phone}, input={code}, cached={cached_code}"
-                    )
-                    return False
-
-                # 检查验证码是否过期
-                expire_time_str = cached_data.get("expire_time", "")
+            if redis_data:
+                expire_time_str = redis_data.get("expire_time", "")
                 if expire_time_str:
-                    expire_time = datetime.fromisoformat(expire_time_str)
-                    if datetime.now() > expire_time:
-                        print(f"❌ 验证码已过期: phone={phone}")
-                        self.redis_client.delete(cache_key)
+                    try:
+                        expired = datetime.now() > datetime.fromisoformat(
+                            expire_time_str)
+                    except ValueError:
+                        expired = True
+                    if expired:
+                        self._delete_code(cache_key)
+                        print(f"ENTRY_FIX_V1 sms_code_expired "
+                              f"phone={_mask_phone(phone)}", flush=True)
                         return False
-
-                # 验证成功，删除验证码（一次性使用）
-                self.redis_client.delete(cache_key)
-                print(f"✅ Redis验证码验证成功: phone={phone}")
+                attempts = int(redis_data.get("attempts") or 0)
+                if attempts >= self.MAX_VERIFY_ATTEMPTS:
+                    self._delete_code(cache_key)
+                    print(f"ENTRY_FIX_V1 sms_code_locked "
+                          f"phone={_mask_phone(phone)} attempts={attempts}",
+                          flush=True)
+                    return False
+                cached_code = redis_data.get("code", "")
+                if not hmac.compare_digest(cached_code, code):
+                    try:
+                        attempts = int(self.redis_client.hincrby(
+                            cache_key, "attempts", 1))
+                    except Exception:
+                        attempts += 1
+                    if attempts >= self.MAX_VERIFY_ATTEMPTS:
+                        self._delete_code(cache_key)
+                        print(f"ENTRY_FIX_V1 sms_code_locked "
+                              f"phone={_mask_phone(phone)} "
+                              f"attempts={attempts}", flush=True)
+                    else:
+                        print(f"ENTRY_FIX_V1 sms_code_mismatch "
+                              f"phone={_mask_phone(phone)} "
+                              f"attempts={attempts}/"
+                              f"{self.MAX_VERIFY_ATTEMPTS}", flush=True)
+                    return False
+                if consume:
+                    self._delete_code(cache_key)
+                print(f"ENTRY_FIX_V1 sms_code_verified "
+                      f"phone={_mask_phone(phone)} consume={consume}",
+                      flush=True)
                 return True
 
-            # 备用：内存缓存验证
-            if cache_key not in self.code_cache:
-                print(f"❌ 内存验证码不存在: phone={phone}")
+            if self.redis_client and not redis_failed:
+                # Redis 正常但无记录：码不存在/已消费/已锁定，不查内存
+                # 旧副本（防已消费码借内存重放）。
+                print(f"ENTRY_FIX_V1 sms_code_not_found "
+                      f"phone={_mask_phone(phone)}", flush=True)
                 return False
 
-            cached_data = self.code_cache[cache_key]
-
-            # 检查验证码是否正确
-            if cached_data["code"] != code:
-                print(
-                    f"❌ 验证码错误: phone={phone}, input={code}, cached={cached_data['code']}"
-                )
-                return False
-
-            # 检查验证码是否过期
-            if datetime.now() > cached_data["expire_time"]:
-                print(f"❌ 验证码已过期: phone={phone}")
-                # 删除过期验证码
-                del self.code_cache[cache_key]
-                return False
-
-            # 验证成功，删除验证码（一次性使用）
-            del self.code_cache[cache_key]
-            print(f"✅ 内存验证码验证成功: phone={phone}")
-            return True
+            # 内存备用路径（无 Redis 或 Redis 异常）
+            with SMSService._shared_lock:
+                item = self.code_cache.get(cache_key)
+                if not item:
+                    print(f"ENTRY_FIX_V1 sms_code_not_found "
+                          f"phone={_mask_phone(phone)} store=memory",
+                          flush=True)
+                    return False
+                if datetime.now() > item["expire_time"]:
+                    self.code_cache.pop(cache_key, None)
+                    print(f"ENTRY_FIX_V1 sms_code_expired "
+                          f"phone={_mask_phone(phone)} store=memory",
+                          flush=True)
+                    return False
+                attempts = int(item.get("attempts") or 0)
+                if attempts >= self.MAX_VERIFY_ATTEMPTS:
+                    self.code_cache.pop(cache_key, None)
+                    print(f"ENTRY_FIX_V1 sms_code_locked "
+                          f"phone={_mask_phone(phone)} attempts={attempts} "
+                          f"store=memory", flush=True)
+                    return False
+                if not hmac.compare_digest(str(item["code"]), code):
+                    attempts += 1
+                    item["attempts"] = attempts
+                    if attempts >= self.MAX_VERIFY_ATTEMPTS:
+                        self.code_cache.pop(cache_key, None)
+                        print(f"ENTRY_FIX_V1 sms_code_locked "
+                              f"phone={_mask_phone(phone)} "
+                              f"attempts={attempts} store=memory",
+                              flush=True)
+                    else:
+                        print(f"ENTRY_FIX_V1 sms_code_mismatch "
+                              f"phone={_mask_phone(phone)} "
+                              f"attempts={attempts}/"
+                              f"{self.MAX_VERIFY_ATTEMPTS} store=memory",
+                              flush=True)
+                    return False
+                if consume:
+                    self.code_cache.pop(cache_key, None)
+                print(f"ENTRY_FIX_V1 sms_code_verified "
+                      f"phone={_mask_phone(phone)} consume={consume} "
+                      f"store=memory", flush=True)
+                return True
 
         except Exception as e:
-            print(f"❌ 验证码验证异常: {e}")
+            print(f"ENTRY_FIX_V1 sms_verify_error phone={_mask_phone(phone)} "
+                  f"error_type={type(e).__name__}", flush=True)
             return False
 
     def clean_expired_codes(self):
-        """清理过期验证码"""
+        """清理过期验证码（内存备用缓存）"""
         try:
             current_time = datetime.now()
-            expired_keys = []
-
-            for key, data in self.code_cache.items():
-                if current_time > data["expire_time"]:
-                    expired_keys.append(key)
-
-            for key in expired_keys:
-                del self.code_cache[key]
-
+            with SMSService._shared_lock:
+                expired_keys = [key for key, data in self.code_cache.items()
+                                if current_time > data["expire_time"]]
+                for key in expired_keys:
+                    del self.code_cache[key]
             if expired_keys:
-                print(f"✅ 清理过期验证码: {len(expired_keys)}条")
-
+                print(f"ENTRY_FIX_V1 sms_clean_expired count={len(expired_keys)}",
+                      flush=True)
         except Exception as e:
-            print(f"❌ 清理过期验证码异常: {e}")
-
+            print(f"ENTRY_FIX_V1 sms_clean_error "
+                  f"error_type={type(e).__name__}", flush=True)
 
 # 测试代码
 if __name__ == "__main__":

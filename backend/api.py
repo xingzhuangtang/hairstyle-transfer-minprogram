@@ -10,18 +10,42 @@ from datetime import datetime
 import json
 import os
 import re
+import threading
 import time
 import certifi
 import config
 from auth import AuthService, login_required, vip_required, optional_login, is_developer
+try:
+    # ACCOUNT_ISOLATION_V1: 管理员判定由 auth.is_admin 提供（不受开发者开关控制）
+    from auth import is_admin
+except ImportError:  # A 组 auth 尚未落地时回退：只认 config.ADMIN_ACCOUNTS，缺失则一律非管理员（fail-closed）
+    def is_admin(user_id=None):
+        admin_accounts = getattr(config, 'ADMIN_ACCOUNTS', None) or []
+        if user_id is None:
+            user = AuthService().get_current_user()
+            if not user:
+                return False
+            user_id = user.id
+        return user_id in admin_accounts
 from sms_service import SMSService
 from payment_service import PaymentService
 from hair_service import HairService
 from member_service import MemberService
 from account_service import AccountService
 from financial_service import FinancialService
-from models import db, User, ConsumptionRecord, HistoryRecord, Device, Message, FinancialRecord, RechargeRecord
+from models import db, User, ConsumptionRecord, HistoryRecord, Device, Message, FinancialRecord, RechargeRecord, Announcement, AnnouncementRead
 from sqlalchemy import func as sql_func
+# RESULT_GUARD_V1 生成结果校验（扣费前硬拦无效结果）
+from image_guard import validate_image_result, validate_video_result, remove_file_quietly
+# SEC_FILE_V1 统一安全下载 + static containment
+from secure_download import (
+    IMAGE_MAX_BYTES, VIDEO_MAX_BYTES, SafeDownloadError, safe_basename,
+    safe_download, safe_download_to_file, safe_join, safe_remove_within,
+    safe_static_path, safe_stream)
+# SEC_FILE_V2 上传守卫：登录+用户/IP限流+大小/类型/魔数/PIL校验
+from upload_guard import (UploadGuardError, check_upload_rate,
+                          client_ip as upload_client_ip,
+                          validate_upload_file)
 
 # 创建蓝图
 api_bp = Blueprint('api', __name__, url_prefix='/api')
@@ -32,6 +56,7 @@ api_bp = Blueprint('api', __name__, url_prefix='/api')
 # ============================================
 
 _rate_limit_store = {}
+_rate_limit_lock = threading.Lock()  # ACCOUNT_ISOLATION_V1: 内存限流仅单进程有效，多 worker 时各进程独立计数
 
 def check_rate_limit(key, max_requests=5, window_seconds=60):
     """
@@ -47,29 +72,190 @@ def check_rate_limit(key, max_requests=5, window_seconds=60):
     """
     now = time.time()
     store_key = f"rate_limit:{key}"
-    
-    if store_key not in _rate_limit_store:
-        _rate_limit_store[store_key] = []
-    
-    timestamps = _rate_limit_store[store_key]
-    # 清理过期记录
-    timestamps[:] = [t for t in timestamps if now - t < window_seconds]
-    
-    if len(timestamps) >= max_requests:
-        oldest = min(timestamps)
-        retry_after = int(window_seconds - (now - oldest)) + 1
-        return False, 0, retry_after
-    
-    timestamps.append(now)
-    remaining = max_requests - len(timestamps)
-    return True, remaining, 0
+
+    with _rate_limit_lock:
+        # ACCOUNT_ISOLATION_V1: 防 key 无限累积，超量时清掉未活动 key
+        # SEC_FILE_V3: 阈值86400护住24h日限流计数，不被1h清理抹掉
+        if len(_rate_limit_store) > 10000:
+            for stale_key in [k for k, v in _rate_limit_store.items()
+                              if not v or now - max(v) > 86400]:
+                del _rate_limit_store[stale_key]
+
+        timestamps = _rate_limit_store.setdefault(store_key, [])
+        # 清理过期记录
+        timestamps[:] = [t for t in timestamps if now - t < window_seconds]
+
+        if len(timestamps) >= max_requests:
+            oldest = min(timestamps)
+            retry_after = int(window_seconds - (now - oldest)) + 1
+            return False, 0, retry_after
+
+        timestamps.append(now)
+        remaining = max_requests - len(timestamps)
+        return True, remaining, 0
+
+
+def _sec_file_v3_rate_check_all(rules):
+    """SEC_FILE_V3 多维限流原子判定：rules=[(key,上限,窗口秒)]，
+    任一超限全不计数（不出现用户额度被IP超限白吃），全过才各记一次。
+    返回 (allowed, retry_after)。内存单进程，与check_rate_limit同口径。"""
+    now = time.time()
+    with _rate_limit_lock:
+        if len(_rate_limit_store) > 10000:
+            for stale_key in [k for k, v in _rate_limit_store.items()
+                              if not v or now - max(v) > 86400]:
+                del _rate_limit_store[stale_key]
+        prepared = []
+        for key, max_requests, window_seconds in rules:
+            store_key = f"rate_limit:{key}"
+            timestamps = _rate_limit_store.setdefault(store_key, [])
+            timestamps[:] = [t for t in timestamps if now - t < window_seconds]
+            if len(timestamps) >= max_requests:
+                retry_after = int(window_seconds - (now - min(timestamps))) + 1
+                return False, retry_after
+            prepared.append(timestamps)
+        for timestamps in prepared:
+            timestamps.append(now)
+        return True, 0
 
 
 def get_client_ip():
-    """获取客户端真实IP"""
+    """获取客户端真实IP（注：信任 X-Forwarded-For 首段，部署层须保证其由可信代理写入）"""
     if request.headers.get('X-Forwarded-For'):
         return request.headers.get('X-Forwarded-For').split(',')[0].strip()
     return request.remote_addr or 'unknown'
+
+
+def _mask_phone(phone):
+    """ENTRY_FIX_V1 日志脱敏：手机号只留前 3 后 4。"""
+    value = str(phone or '')
+    return f"{value[:3]}****{value[-4:]}" if len(value) >= 7 else '***'
+
+
+def _rate_limited_response(retry_after):
+    """ACCOUNT_ISOLATION_V1: 统一 429 响应"""
+    resp = jsonify({'success': False, 'error': f'请求过于频繁，请{retry_after}秒后重试',
+                    'code': 'RATE_LIMITED'})
+    resp.headers['Retry-After'] = str(retry_after)
+    return resp, 429
+
+
+def _login_rate_limit(scope, phone=None, user_id=None):
+    """ACCOUNT_ISOLATION_V1 + ENTRY_FIX_V1: 入口类接口限流（内存、单进程）。
+
+    按 IP、手机号、IP+手机号、用户多维度计数，任一超限返回 429，
+    否则返回 None。计数含成功请求；阈值留足正常重试与运营商 NAT
+    共享 IP 的余量，主要挡验证码爆破与短信轰炸。绑手机校验另有
+    sms_service 验错 5 次作废当前码的硬锁定，此处限流挡高频试探。
+    日志只记脱敏后的 key（手机号不进日志）。
+    """
+    client_ip = get_client_ip()
+    if scope == 'send-code':
+        rules = [(f"sms_phone:{phone}", 5, 60),
+                 (f"sms_ip_phone:{client_ip}:{phone}", 10, 600),
+                 (f"sms_phone_hour:{phone}", 10, 3600),
+                 (f"sms_ip:{client_ip}", 10, 60),
+                 (f"sms_ip_hour:{client_ip}", 100, 3600)]
+        if user_id:
+            rules.append((f"sms_user:{user_id}", 10, 600))
+    elif scope == 'bind-phone':
+        rules = [(f"bind_user:{user_id}", 20, 600),
+                 (f"bind_ip_phone:{client_ip}:{phone}", 20, 600),
+                 (f"bind_phone_hour:{phone}", 30, 3600),
+                 (f"bind_ip:{client_ip}", 60, 600)]
+    elif scope == 'session-refresh':
+        rules = [(f"session_refresh_user:{user_id}", 30, 600),
+                 (f"session_refresh_ip:{client_ip}", 60, 600)]
+    elif scope == 'phone-login':
+        rules = [(f"phone_login_ip_phone:{client_ip}:{phone}", 20, 600),
+                 (f"phone_login_phone:{phone}", 30, 3600),
+                 (f"phone_login_ip:{client_ip}", 60, 600)]
+    else:  # wechat-login，无手机号维度
+        rules = [(f"wechat_login_ip:{client_ip}", 30, 600)]
+    for key, max_requests, window_seconds in rules:
+        allowed, _, retry_after = check_rate_limit(
+            key, max_requests=max_requests, window_seconds=window_seconds)
+        if not allowed:
+            safe_key = key.replace(str(phone), _mask_phone(phone)) if phone else key
+            print(f"ENTRY_FIX_V1 rate_limited scope={scope} key={safe_key} "
+                  f"retry_after={retry_after}", flush=True)
+            return _rate_limited_response(retry_after)
+    return None
+
+
+def _check_admin_permission():
+    """ACCOUNT_ISOLATION_V1: 管理员守卫（大盘/客户档案/退款审批/留言管理）。
+
+    只认 is_admin（config.ADMIN_ACCOUNTS），不受 DEVELOPER_MODE_ENABLED
+    开关影响——关开发者模式堵免付时管理员仍可进大盘。非管理员（含未登录、
+    已注销）统一 404，不暴露接口存在。返回 (user, None) 或 (None, 404响应)。
+    """
+    user = AuthService().get_current_user()
+    if not user or getattr(user, 'is_deactivated', False) or not is_admin(user.id):
+        return None, (jsonify({'success': False, 'error': '资源不存在'}), 404)
+    return user, None
+
+
+# ============================================
+# 钱功能绑手机门槛（PHONE_GATE_V1）
+# ============================================
+# 游客（微信登录未绑手机）可正常体验生成（176 发丝），但涉及钱的
+# 入口——充值/开通会员建单与支付、佣金提现、佣金抵扣——必须先绑
+# 手机号（一个手机号一个账号，绑后另送 264 发丝），未绑返回
+# 403 code=PHONE_REQUIRED，前端凭 code 引导绑手机。
+# 豁免（仅未绑手机时判定，已绑客户不走豁免判定、无日志噪声）：
+#   管理员 is_admin（config.ADMIN_ACCOUNTS 白名单，不受开发者开关
+#   影响，生产关特权后 tang 仍可测钱流程/处理资金，不被锁死）、
+#   开发者 is_developer（开发者开关+白名单）、实验账号
+#   is_experiment_user（实验开关+名单，如 ID29 已解绑手机号仍可
+#   测钱功能流程）。三者均为服务端开关/白名单判定，前端传参不算。
+# 不拦截：支付回调/查单/notify-success（已付款发货，拦了钱到账
+# 发不出货）、退款申请（表单已必填 applicant_phone 且需人工
+# 审批，拦了已付款客户退不出钱）、推广码/分享归因/存钱罐查看、
+# 生成体验、充值规则/会员信息等只读接口。
+_PHONE_GATE_ACTIONS = {
+    'recharge_create_order': '充值',
+    'recharge_pay': '充值',
+    'member_buy': '开通会员',
+    'member_pay': '开通会员',
+    'virtual_pay_create_order': '充值或开通会员',
+    'referral_withdraw': '提现',
+    'referral_consume_cash': '用佣金抵扣',
+}
+
+
+def _phone_gate_response(user, action):
+    """PHONE_GATE_V1: 未绑手机号且非豁免身份时返回 403 响应，否则 None。"""
+    phone = getattr(user, 'phone', None)
+    if phone and str(phone).strip():
+        return None
+    try:
+        from auth import is_experiment_user
+    except ImportError:  # auth 实验判定不可用时不豁免实验账号（fail-closed）
+        def is_experiment_user(user_id=None):
+            return False
+    exempt = None
+    if is_admin(user.id):
+        exempt = 'admin'
+    elif is_developer(user.id):
+        exempt = 'developer'
+    elif is_experiment_user(user.id):
+        exempt = 'experiment'
+    if exempt:
+        print(f"PHONE_GATE_V1 exempt user_id={user.id} action={action} "
+              f"reason={exempt}", flush=True)
+        return None
+    print(f"PHONE_GATE_V1 blocked user_id={user.id} action={action}",
+          flush=True)
+    action_label = _PHONE_GATE_ACTIONS.get(action, '进行此操作')
+    return jsonify({
+        'success': False,
+        'error': f'为保障资金安全，请先绑定手机号后再{action_label}。'
+                 f'绑定手机号还可领取 264 发丝。',
+        'code': 'PHONE_REQUIRED',
+        'need_phone': True,
+        'action': action,
+    }), 403
 
 
 # ============================================
@@ -80,11 +266,16 @@ def get_client_ip():
 def wechat_login():
     """微信登录"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         code = data.get('code')
 
         if not code:
             return jsonify({'error': '缺少code参数'}), 400
+
+        # ACCOUNT_ISOLATION_V1: 按 IP 限流
+        limited = _login_rate_limit('wechat-login')
+        if limited:
+            return limited
 
         # 获取设备信息（可选）
         device_info = data.get('device_info')
@@ -102,6 +293,9 @@ def wechat_login():
             # DEACTIVATE_FIX_V1
             return jsonify({'success': False, 'error': result['error'],
                             'code': 'ACCOUNT_DEACTIVATED'}), 403
+        elif result.get('code') in ('OPENID_DUPLICATE', 'UNIONID_DUPLICATE'):
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result['code']}), 409
         else:
             return jsonify({'error': result['error']}), 400
 
@@ -113,22 +307,25 @@ def wechat_login():
 def send_sms_code():
     """发送短信验证码"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         phone = data.get('phone')
-        
+
         if not phone:
             return jsonify({'error': '缺少phone参数'}), 400
-        
-        # 限流：同一手机号每分钟最多5次
-        allowed, _, retry_after = check_rate_limit(f"sms_phone:{phone}", max_requests=5, window_seconds=60)
-        if not allowed:
-            return jsonify({'error': f'发送过于频繁，请{retry_after}秒后重试'}), 429
-        
-        # 限流：同一IP每分钟最多10次
-        client_ip = get_client_ip()
-        allowed, _, retry_after = check_rate_limit(f"sms_ip:{client_ip}", max_requests=10, window_seconds=60)
-        if not allowed:
-            return jsonify({'error': f'请求过于频繁，请{retry_after}秒后重试'}), 429
+
+        # ACCOUNT_ISOLATION_V1 + ENTRY_FIX_V1: IP + 手机号 + 组合限流，
+        # 已登录（绑手机场景）再加用户维度；未登录手机号登录场景无用户维度。
+        send_user_id = None
+        if request.headers.get('Authorization'):
+            try:
+                send_user = AuthService().get_current_user()
+                send_user_id = send_user.id if send_user else None
+            except Exception:
+                send_user_id = None
+        limited = _login_rate_limit('send-code', phone=str(phone).strip(),
+                                    user_id=send_user_id)
+        if limited:
+            return limited
         
         sms_service = SMSService()
         result = sms_service.send_code(phone)
@@ -146,16 +343,23 @@ def send_sms_code():
 def phone_login():
     """手机号登录"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         phone = data.get('phone')
         code = data.get('code')
         device_info = data.get('device_info')
-        
+
         if not phone or not code:
             return jsonify({'error': '缺少phone或code参数'}), 400
+
+        # ACCOUNT_ISOLATION_V1: IP + 手机号 + IP/手机号组合限流（防验证码爆破）
+        limited = _login_rate_limit('phone-login', phone=str(phone).strip())
+        if limited:
+            return limited
         
         auth_service = AuthService()
-        result = auth_service.phone_login(phone, code, device_info=device_info)
+        result = auth_service.phone_login(str(phone).strip(),
+                                          str(code).strip(),
+                                          device_info=device_info)
         
         if result['success']:
             return jsonify(result)
@@ -163,6 +367,10 @@ def phone_login():
             # DEACTIVATE_FIX_V1
             return jsonify({'success': False, 'error': result['error'],
                             'code': 'ACCOUNT_DEACTIVATED'}), 403
+        elif result.get('code') in ('PHONE_DUPLICATE', 'OPENID_DUPLICATE', 'UNIONID_DUPLICATE'):
+            # LOGIN_IDENTITY_V1
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result['code']}), 409
         else:
             return jsonify({'error': result['error']}), 400
 
@@ -173,18 +381,27 @@ def phone_login():
 @api_bp.route('/auth/bind-phone', methods=['POST'])
 @login_required
 def bind_phone():
-    """绑定手机号（支持账号合并）"""
+    """绑定手机号（PHONE_UNIQUE_V1：一个手机号一个账号，不支持合并）"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         phone = data.get('phone')
         code = data.get('code')
-        
+
         if not phone or not code:
             return jsonify({'error': '缺少phone或code参数'}), 400
-        
+
         user = g.current_user
+        phone = str(phone).strip()
+        code = str(code).strip()
+        # ENTRY_FIX_V1: 绑手机校验限流（用户/IP/手机号），与验证码
+        # 验错 5 次作废叠加，挡 6 位码爆破；正常绑手机远达不到阈值。
+        limited = _login_rate_limit('bind-phone', phone=phone,
+                                    user_id=user.id)
+        if limited:
+            return limited
         auth_service = AuthService()
-        result = auth_service.bind_phone_with_merge(user.id, phone, code)
+        # PHONE_UNIQUE_V1: 已被其他账号占用直接拒绝，不返回合并确认
+        result = auth_service.bind_phone(user.id, phone, code)
 
         if result['success']:
             return jsonify(result)
@@ -192,8 +409,14 @@ def bind_phone():
             # DEACTIVATE_FIX_V1
             return jsonify({'success': False, 'error': result['error'],
                             'code': 'ACCOUNT_DEACTIVATED'}), 403
+        elif result.get('code') in ('PHONE_ALREADY_BOUND', 'PHONE_DUPLICATE',
+                                    'PHONE_BIND_CONFLICT'):
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result['code'],
+                            'need_merge_confirm': False}), 409
         else:
-            return jsonify({'error': result['error']}), 400
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result.get('code')}), 400
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -202,28 +425,52 @@ def bind_phone():
 @api_bp.route('/auth/merge-account', methods=['POST'])
 @login_required
 def merge_account():
-    """合并账号（当手机号已被其他用户绑定时）"""
-    try:
-        data = request.get_json()
-        phone = data.get('phone')
-        code = data.get('code')
-        
-        if not phone or not code:
-            return jsonify({'error': '缺少phone或code参数'}), 400
-        
-        user = g.current_user
-        auth_service = AuthService()
-        result = auth_service.bind_phone_with_merge(user.id, phone, code)
+    """PHONE_UNIQUE_V1: 账号合并已全面禁用（含开发者/管理员，不留后门）。
 
+    保留路由给旧前端明确错误，不验/不消费验证码、不做任何数据转移。
+    一个手机号一个账号：请用原微信登录；存量重复由特权解绑后换号处理。
+    """
+    user = g.current_user
+    print(f"PHONE_UNIQUE_V1 merge_rejected user_id={user.id}", flush=True)
+    return jsonify({'success': False,
+                    'error': '一个手机号只能绑定一个账号，不支持账号合并。请使用原微信登录；如需处理请联系客服。',
+                    'code': 'MERGE_DISABLED',
+                    'need_merge_confirm': False}), 409
+
+
+@api_bp.route('/auth/unbind-phone', methods=['POST'])
+@login_required
+def unbind_phone():
+    """PHONE_UNIQUE_V1 特权解绑手机号。
+
+    实验账号只能解绑自己；开发者/管理员可传 target_user_id 解绑指定
+    账号；普通客户一律 403（防解绑刷注册赠送）。解绑保留 user_type
+    与已领赠送标记，重绑不重复发 264 发丝。
+    """
+    try:
+        data = request.get_json(silent=True) or {}
+        target_user_id = data.get('target_user_id')
+        if target_user_id is not None and (
+                isinstance(target_user_id, bool)
+                or not isinstance(target_user_id, int)):
+            return jsonify({'success': False,
+                            'error': 'target_user_id 须为整数'}), 400
+        user = g.current_user
+        result = AuthService().unbind_phone(user.id, target_user_id)
         if result['success']:
             return jsonify(result)
+        elif result.get('code') == 'PHONE_UNBIND_FORBIDDEN':
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result['code']}), 403
         elif result.get('code') == 'ACCOUNT_DEACTIVATED':
-            # DEACTIVATE_FIX_V1
             return jsonify({'success': False, 'error': result['error'],
                             'code': 'ACCOUNT_DEACTIVATED'}), 403
+        elif result.get('code') == 'USER_NOT_FOUND':
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result['code']}), 404
         else:
-            return jsonify({'error': result['error']}), 400
-
+            return jsonify({'success': False, 'error': result['error'],
+                            'code': result.get('code')}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -231,44 +478,70 @@ def merge_account():
 @api_bp.route('/auth/get-session-key', methods=['POST'])
 @login_required
 def get_session_key():
-    """用 wx.login 的 code 换取 session_key（用于虚拟支付签名）"""
+    """ENTRY_FIX_V1: 刷新服务端 session_key 缓存（路由名保留兼容旧前端）。
+
+    用 wx.login 的 code 向微信换 session_key，只存服务端缓存、永不
+    下发客户端；换回的 openid 必须与当前登录账号一致，否则拒绝
+    （堵任意登录用户拿他人 code 换他人 session_key）。虚拟支付
+    签名时服务端按 user_id 取缓存。
+    """
     try:
         import requests as http_requests
         from config import get_config
-        
-        data = request.get_json()
+        from session_key_cache import store_session_key
+
+        user = g.current_user
+        limited = _login_rate_limit('session-refresh', user_id=user.id)
+        if limited:
+            return limited
+
+        data = request.get_json(silent=True) or {}
         code = data.get('code')
-        
         if not code:
             return jsonify({'success': False, 'error': '缺少 code 参数'}), 400
-        
+
         cfg = get_config()
-        url = "https://api.weixin.qq.com/sns/jscode2session"
-        params = {
-            "appid": cfg.WECHAT_APP_ID,
-            "secret": cfg.WECHAT_APP_SECRET,
-            "js_code": code,
-            "grant_type": "authorization_code",
-        }
-        
-        response = http_requests.get(url, params=params, timeout=10)
+        response = http_requests.get(
+            "https://api.weixin.qq.com/sns/jscode2session",
+            params={
+                "appid": cfg.WECHAT_APP_ID,
+                "secret": cfg.WECHAT_APP_SECRET,
+                "js_code": code,
+                "grant_type": "authorization_code",
+            },
+            timeout=10)
         response.raise_for_status()
         result = response.json()
-        
+
         if "errcode" in result:
-            return jsonify({'success': False, 'error': result['errmsg']}), 400
-        
+            print(f"ENTRY_FIX_V1 session_refresh_wechat_error "
+                  f"user_id={user.id} errcode={result.get('errcode')}",
+                  flush=True)
+            return jsonify({'success': False,
+                            'error': '登录态刷新失败，请重试'}), 400
+
         session_key = result.get("session_key")
-        if not session_key:
-            return jsonify({'success': False, 'error': '获取 session_key 失败'}), 500
-        
-        return jsonify({
-            'success': True,
-            'session_key': session_key
-        })
-        
+        openid = result.get("openid")
+        if not session_key or not openid:
+            return jsonify({'success': False,
+                            'error': '登录态刷新失败，请重试'}), 500
+        if not user.openid or openid != user.openid:
+            print(f"ENTRY_FIX_V1 session_refresh_openid_mismatch "
+                  f"user_id={user.id}", flush=True)
+            return jsonify({'success': False,
+                            'error': '登录态与当前账号不一致，请重新登录',
+                            'code': 'SESSION_OPENID_MISMATCH'}), 403
+
+        store_session_key(user.id, openid, session_key)
+        print(f"ENTRY_FIX_V1 session_refreshed user_id={user.id}",
+              flush=True)
+        return jsonify({'success': True, 'refreshed': True})
+
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        print(f"ENTRY_FIX_V1 session_refresh_error "
+              f"error_type={type(e).__name__}", flush=True)
+        return jsonify({'success': False,
+                        'error': '登录态刷新失败，请重试'}), 500
 
 
 # ============================================
@@ -288,19 +561,28 @@ def get_user_info():
                 'success': True,
                 'user': None,
                 'balance': {'scissor_hairs': 0, 'comb_hairs': 0, 'total': 0},
-                'is_guest': True
+                'is_guest': True,
+                'is_admin': False,  # ACCOUNT_ISOLATION_V1
+                'is_developer': False,
             })
 
         hair_service = HairService()
         member_service = MemberService()
 
         from auth import is_experiment_user
+        # ACCOUNT_ISOLATION_V1: 管理员入口认 is_admin（不受开发者开关），
+        # 开发者工具入口认 is_developer（受开关）；user 内外都下发，前端任取其一
+        user_dict = user.to_dict()
+        user_dict['is_admin'] = bool(is_admin(user.id))
+        user_dict['is_developer'] = bool(is_developer(user.id))
         return jsonify({
             'success': True,
-            'user': user.to_dict(),
+            'user': user_dict,
             'balance': hair_service.get_user_balance(user),
             'member': member_service.get_member_info(user),
             'experiment_mode': is_experiment_user(user.id),
+            'is_admin': user_dict['is_admin'],
+            'is_developer': user_dict['is_developer'],
         })
 
     except Exception as e:
@@ -373,22 +655,29 @@ def update_user_info():
 @login_required
 def test_recharge():
     """
-    测试充值接口（仅开发环境）
+    测试充值接口（仅开发环境 + 开发者账号）
     用于开发测试时快速给用户充值发丝
+
+    ACCOUNT_ISOLATION_V1: DEBUG 由 config 组按 APP_ENV 兜底强制关；api 侧
+    再叠加 is_developer（受开发者开关），任一不满足统一 404。普通客户即使
+    DEBUG 误开也充不了。
     """
     try:
-        # 检查是否为开发环境
         from config import get_config
-        config = get_config()
-        if not config.DEBUG:
-            return jsonify({'error': '此接口仅在开发环境可用'}), 403
-
-        data = request.get_json()
+        cfg = get_config()
         user = g.current_user
+        if not cfg.DEBUG or not is_developer(user.id):
+            return jsonify({'error': 'Not Found'}), 404
 
-        # 获取充值数量（默认88根）
+        data = request.get_json(silent=True) or {}
+
+        # 获取充值数量（默认88根），须为 0-100000 整数
         comb_hairs = data.get('comb_hairs', 88)
         scissor_hairs = data.get('scissor_hairs', 0)
+        for value in (comb_hairs, scissor_hairs):
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or value < 0 or value > 100000:
+                return jsonify({'error': 'comb_hairs/scissor_hairs 须为 0-100000 整数'}), 400
 
         # 充值到用户账户
         user.comb_hairs += comb_hairs
@@ -596,8 +885,11 @@ def get_recharge_rules():
 @api_bp.route('/recharge/create-order', methods=['POST'])
 @login_required
 def create_recharge_order():
-    """创建充值订单"""
+    """创建充值订单（PHONE_GATE_V1：未绑手机号 403 PHONE_REQUIRED）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'recharge_create_order')
+        if gate:
+            return gate
         data = request.get_json()
         amount = data.get('amount')
         payment_method = data.get('payment_method')
@@ -621,8 +913,11 @@ def create_recharge_order():
 @api_bp.route('/recharge/pay', methods=['POST'])
 @login_required
 def pay_recharge():
-    """支付充值 - 支持微信支付"""
+    """支付充值 - 支持微信支付（PHONE_GATE_V1：未绑手机号 403）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'recharge_pay')
+        if gate:
+            return gate
         data = request.get_json()
         order_no = data.get('order_no')
         payment_method = data.get('payment_method')
@@ -850,9 +1145,8 @@ def query_wechat_pay_status(order_no):
                 transaction_id = result.get('transaction_id', f"QUERY_{order_no}")
                 process_result = payment_service.process_recharge_success(
                     order_no=order_no,
-                    transaction_id=transaction_id
-                )
-
+                    transaction_id=transaction_id,
+                    expected_amount=result.get('amount'))
                 if process_result['success']:
                     return jsonify({
                         'success': True,
@@ -899,19 +1193,13 @@ def wechat_pay_callback():
     try:
         from payment_service import WeChatPayService, PaymentService
 
-        # 获取回调数据
-        request_data = request.get_json()
-
-        # 验证签名并解密数据
+        # MONEY_FIX_V2 必须传原始 request（签名头+body），只传 JSON 验签必失败
         wechat_service = WeChatPayService()
-        verify_result = wechat_service.verify_callback(request_data)
-
+        verify_result = wechat_service.verify_callback(request)
         if not verify_result['success']:
-            print(f"❌ 微信支付回调验证失败：{verify_result['error']}")
+            print(f"MONEY_FIX_V2 微信支付回调验证失败：{verify_result['error']}")
             return jsonify(wechat_service.wechat_pay.generate_response(
-                success=False,
-                message=verify_result['error']
-            ))
+                success=False, message=verify_result['error'])), 500
 
         # 处理订单
         order_no = verify_result['data']['order_no']
@@ -928,17 +1216,15 @@ def wechat_pay_callback():
             # 会员订单
             print(f"   订单类型：会员订单")
             process_result = payment_service.process_member_success(
-                order_no=order_no,
-                transaction_id=transaction_id
-            )
+                order_no=order_no, transaction_id=transaction_id,
+                expected_amount=verify_result['data'].get('amount'))
             order_type = '会员订单'
         else:
             # 充值订单（默认）
             print(f"   订单类型：充值订单")
             process_result = payment_service.process_recharge_success(
-                order_no=order_no,
-                transaction_id=transaction_id
-            )
+                order_no=order_no, transaction_id=transaction_id,
+                expected_amount=verify_result['data'].get('amount'))
             order_type = '充值订单'
 
         if process_result['success']:
@@ -987,13 +1273,12 @@ def wechat_refund_callback():
     try:
         from payment_service import WeChatPayService, PaymentService
 
-        request_data = request.get_json()
-        ip = request.remote_addr
+        ip = request.remote_addr  # MONEY_FIX_V2 验签传原始 request
 
         refund_logger.info(f"[REFUND_CALLBACK] 收到回调请求, IP={ip}")
 
         wechat_service = WeChatPayService()
-        verify_result = wechat_service.verify_refund_callback(request_data)
+        verify_result = wechat_service.verify_refund_callback(request)
 
         if not verify_result['success']:
             error_msg = verify_result.get('error', '未知错误')
@@ -1180,8 +1465,11 @@ def get_member_info():
 @api_bp.route('/member/buy', methods=['POST'])
 @login_required
 def buy_member():
-    """购买会员"""
+    """购买会员（PHONE_GATE_V1：未绑手机号 403 PHONE_REQUIRED）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'member_buy')
+        if gate:
+            return gate
         data = request.get_json()
         payment_method = data.get('payment_method')
         
@@ -1204,8 +1492,11 @@ def buy_member():
 @api_bp.route('/member/pay', methods=['POST'])
 @login_required
 def pay_member():
-    """支付会员订单 - 支持微信支付"""
+    """支付会员订单 - 支持微信支付（PHONE_GATE_V1：未绑手机号 403）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'member_pay')
+        if gate:
+            return gate
         data = request.get_json()
         order_no = data.get('order_no')
         payment_method = data.get('payment_method')
@@ -1306,21 +1597,13 @@ def member_pay_callback():
     try:
         from payment_service import WeChatPayService, PaymentService
 
-        # 获取回调数据
-        request_data = request.get_json()
-
         print(f"\n📨 收到微信支付回调 (会员购买)")
-
-        # 验证签名并解密数据
         wechat_service = WeChatPayService()
-        verify_result = wechat_service.verify_callback(request_data)
-
+        verify_result = wechat_service.verify_callback(request)  # MONEY_FIX_V2 原始request
         if not verify_result['success']:
-            print(f"❌ 会员支付回调验证失败: {verify_result['error']}")
+            print(f"MONEY_FIX_V2 会员支付回调验证失败: {verify_result['error']}")
             return jsonify(wechat_service.wechat_pay.generate_response(
-                success=False,
-                message=verify_result['error']
-            ))
+                success=False, message=verify_result['error'])), 500
 
         # 处理会员订单
         order_no = verify_result['data']['order_no']
@@ -1331,10 +1614,8 @@ def member_pay_callback():
 
         payment_service = PaymentService()
         process_result = payment_service.process_member_success(
-            order_no=order_no,
-            transaction_id=transaction_id
-        )
-
+            order_no=order_no, transaction_id=transaction_id,
+            expected_amount=verify_result['data'].get('amount'))
         if process_result['success']:
             print(f"✅ 会员订单处理成功")
             return jsonify(wechat_service.wechat_pay.generate_response(
@@ -1601,15 +1882,14 @@ def delete_drama_history_record():
         if not record:
             return jsonify({'error': '记录不存在'}), 404
         
-        # 删除视频文件
+        # 删除视频文件（SEC_FILE_V1 containment：只删 results 内文件）
         if record.video_url:
             try:
-                # 解析本地路径
-                if '/static/results/' in record.video_url:
-                    filename = record.video_url.split('/static/results/')[-1]
-                    local_path = os.path.join(current_app.config.get('RESULT_FOLDER', 'static/results'), filename)
-                    if os.path.exists(local_path):
-                        os.remove(local_path)
+                _results_dir = current_app.config.get('RESULT_FOLDER', 'static/results')
+                _filename = safe_basename(record.video_url)
+                if _filename and '/static/results/' in record.video_url:
+                    safe_remove_within(safe_join(_results_dir, _filename),
+                                       _results_dir)
             except Exception as e:
                 import logging
                 logging.warning(f'删除视频文件失败: {e}')
@@ -1729,13 +2009,23 @@ def confirm_deactivate():
 
 
 @api_bp.route('/upload', methods=['POST'])
-@optional_login
+@login_required
 def upload_file():
-    """上传图片"""
+    """上传图片（SEC_FILE_V2：必须登录，游客微信登录的 JWT 同样可用；
+    匿名不再放行，防刷存储/OSS。单用户30次/分、单IP90次/分，
+    单文件<=10MB 且扩展名/魔数/PIL 真解码校验，见 upload_guard）"""
+    retry_after = check_upload_rate(g.current_user.id,
+                                    upload_client_ip(request))
+    if retry_after:
+        resp = jsonify({'success': False, 'code': 'RATE_LIMITED',
+                        'error': f'上传太频繁，请{retry_after}秒后重试'})
+        resp.headers['Retry-After'] = str(retry_after)
+        return resp, 429
     try:
         print(f"\n📤 收到上传请求")
         print(f"   Files in request: {list(request.files.keys())}")
-        print(f"   Request headers: {dict(request.headers)}")
+        # ENTRY_FIX_V1: 只记请求头名称，不打印值（Authorization/JWT 不进日志）
+        print(f"ENTRY_FIX_V1 upload header_keys={sorted(request.headers.keys())}")
 
         # 检查是否有文件
         if 'file' not in request.files:
@@ -1743,37 +2033,24 @@ def upload_file():
             return jsonify({'error': '没有上传文件'}), 400
 
         file = request.files['file']
-        print(f"   ✅ 文件名: {file.filename}")
-        print(f"   ✅ 文件大小: {len(file.read())} bytes")
-        file.seek(0)  # 重置文件指针
+        # SEC_FILE_V2 大小/扩展名/魔数/Content-Type/PIL 校验（不再整文件读入内存量大小）
+        try:
+            ext, size = validate_upload_file(file)
+        except UploadGuardError as e:
+            print(f"SEC_FILE_V2 upload rejected user={g.current_user.id} "
+                  f"reason={e}", flush=True)
+            return jsonify({'success': False, 'error': str(e),
+                            'code': 'UPLOAD_REJECTED'}), e.status
+        print(f"   ✅ 文件大小: {size} bytes ext={ext} user={g.current_user.id}")
 
-        # 检查文件名
-        if file.filename == '':
-            print(f"   ❌ 文件名为空")
-            return jsonify({'error': '文件名为空'}), 400
-
-        # 保存文件
-        from werkzeug.utils import secure_filename
-        import os
         import uuid
-
-        ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'bmp'}
-        UPLOAD_FOLDER = 'static/uploads'
-
-        def allowed_file(filename):
-            return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
-
-        if not allowed_file(file.filename):
-            return jsonify({'error': '不支持的文件格式'}), 400
-
-        # 生成唯一文件名
-        ext = file.filename.rsplit('.', 1)[1].lower()
-        filename = f"upload_{uuid.uuid4().hex[:8]}.{ext}"
+        # SEC_FILE_V2 全长 uuid：本地 static 降级 URL 不可猜
+        filename = f"upload_{uuid.uuid4().hex}.{ext}"
 
         # 使用绝对路径，基于 api.py 所在位置
         BASE_DIR = os.path.dirname(os.path.abspath(__file__))
         UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')
-        filepath = os.path.join(UPLOAD_FOLDER, filename)
+        filepath = safe_join(UPLOAD_FOLDER, filename)  # SEC_FILE_V1
 
         # 确保目录存在
         os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -1819,23 +2096,16 @@ def upload_file():
 @login_required
 def toggle_vip():
     """
-    切换会员等级（开发者/管理员专属）
+    切换会员等级（开发者专属，ACCOUNT_ISOLATION_V1：管理员身份不含此特权）
     用于开发测试时快速切换会员状态
 
-    注意：此接口仅在本机开发环境启用，生产环境访问返回 404
+    注意：受开发者开关控制；开关关或非开发者账号一律 404（不暴露接口存在）
     """
     try:
-        from auth import is_developer
-
-        # 如果开发者功能未启用，直接返回 404（不暴露接口存在）
-        if not is_developer():
-            return jsonify({'error': 'Not Found'}), 404
-
         user = g.current_user
 
-        # 二次检查是否为开发者账号
         if not is_developer(user.id):
-            return jsonify({'error': '此功能仅限开发者账号使用'}), 403
+            return jsonify({'error': 'Not Found'}), 404
 
         # 切换会员等级
         if user.member_level == 'vip':
@@ -1873,13 +2143,11 @@ def reset_test_user():
     注意：此接口仅限开发者账号使用，删除操作不可恢复
     """
     try:
-        from auth import is_developer
-
         user = g.current_user
 
-        # 检查是否为开发者账号
+        # ACCOUNT_ISOLATION_V1: 受开发者开关控制，非开发者一律 404
         if not is_developer(user.id):
-            return jsonify({'error': '此功能仅限开发者账号使用'}), 403
+            return jsonify({'error': 'Not Found'}), 404
 
         user_id = user.id
         openid = user.openid
@@ -1910,6 +2178,18 @@ def reset_test_user():
         CashConsumptionRecord.query.filter_by(user_id=user_id).delete()
         RefundApplication.query.filter_by(user_id=user_id).delete()
         FinancialRecord.query.filter_by(user_id=user_id).delete()
+        # HAIR_PREF_V1: 清除数据连带删发型偏好行；建表 DDL 未执行时
+        # 用 savepoint 跳过并打日志，不阻断清除本身
+        try:
+            from models import UserHairstylePreference
+            with db.session.begin_nested():
+                _pref_deleted = UserHairstylePreference.query.filter_by(
+                    user_id=user_id).delete(synchronize_session=False)
+            print(f"HAIR_PREF_V1 reset deleted prefs "
+                  f"user_id={user_id} count={_pref_deleted}")
+        except Exception as _pref_err:
+            print(f"HAIR_PREF_V1 reset skip prefs "
+                  f"user_id={user_id} error={_pref_err}")
 
         # 仅重置发丝余额和会员等级，保留账户属性（开发者身份、手机号等）
         user.scissor_hairs = 0
@@ -1929,6 +2209,137 @@ def reset_test_user():
         db.session.rollback()
         print(f"❌ 重置测试用户失败：{e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================
+# 开发者双卡槽自由充值（DEV_BALANCE_V1）
+# 仅开发者开关开+白名单（is_developer）可用，非开发者一律404；
+# 管理员身份单独不放行，实验账号走实验面板不混用。
+# 流水 amount=0、payment_method=developer、标记开发赠送，不建订单，
+# 不污染收入金额与充值笔数统计。
+# ============================================
+@api_bp.route('/developer/balance', methods=['POST'])
+@login_required
+def developer_balance():
+    user = g.current_user
+    if not user or not is_developer(user.id):
+        return jsonify({'error': 'Not Found'}), 404
+    try:
+        data = request.get_json(silent=True) or {}
+        mode = data.get('mode', 'add')
+        if mode not in ('add', 'set'):
+            return jsonify({'success': False, 'error': 'mode 须为 add/set'}), 400
+        if 'scissor_hairs' not in data and 'comb_hairs' not in data:
+            return jsonify({'success': False, 'error': '需传 scissor_hairs 和/或 comb_hairs'}), 400
+        values = {}
+        for field in ('scissor_hairs', 'comb_hairs'):
+            if field in data:
+                v = data[field]
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 1000000:
+                    return jsonify({'success': False, 'error': f'{field} 须为 0-1000000 整数'}), 400
+                values[field] = v
+        before = {'scissor_hairs': user.scissor_hairs or 0, 'comb_hairs': user.comb_hairs or 0}
+        after = dict(before)
+        for field, v in values.items():
+            after[field] = before[field] + v if mode == 'add' else v
+            if after[field] > 1000000:
+                return jsonify({'success': False, 'error': f'{field} 充值后超过1000000发丝上限'}), 400
+        delta_scissor = after['scissor_hairs'] - before['scissor_hairs']
+        delta_comb = after['comb_hairs'] - before['comb_hairs']
+        user.scissor_hairs = after['scissor_hairs']
+        user.comb_hairs = after['comb_hairs']
+        db.session.add(FinancialRecord(
+            user_id=user.id,
+            record_type='recharge',
+            amount=0,
+            description=(f'[DEV_BALANCE_V1] 开发赠送（{"充值" if mode == "add" else "设置"}）'
+                         f'剪刀:{delta_scissor:+d}发丝 梳子:{delta_comb:+d}发丝，'
+                         f'余额剪刀:{after["scissor_hairs"]}发丝 梳子:{after["comb_hairs"]}发丝'),
+            payment_method='developer',
+            related_type='developer_balance',
+            hairs_changed=delta_scissor + delta_comb,
+            status='success',
+        ))
+        db.session.commit()
+        print(f"DEV_BALANCE_V1 user_id={user.id} mode={mode} before={before} after={after}", flush=True)
+        return jsonify({'success': True, 'message': '开发者余额已更新',
+                        'scissor_hairs': after['scissor_hairs'],
+                        'comb_hairs': after['comb_hairs'],
+                        'total_hairs': after['scissor_hairs'] + after['comb_hairs'],
+                        'user': user.to_dict()})
+    except Exception as e:
+        db.session.rollback()
+        print(f"DEV_BALANCE_V1 failed user_id={user.id} error={e}", flush=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ============================================
+# 开发者会员身份切换（DEV_MEMBER_V1）
+# 仅开发者开关开+白名单（is_developer）可用，非开发者/实验账号一律404；
+# 管理员身份单独不放行，客户/实验不混用。只改开发者自身
+# member_level/member_expire_at，不动余额/user_type/推广关系；
+# 首次切换前进程内存存原会员状态，一键恢复还原（重启后快照丢失，
+# 恢复将明确报错不默认覆盖）。会员价/历史权限走后端 is_vip() 随之生效。
+# ============================================
+_developer_member_snapshots = {}
+
+
+@api_bp.route('/developer/member-identity', methods=['POST'])
+@login_required
+def developer_member_identity():
+    user = g.current_user
+    from auth import is_experiment_user
+    if not user or not is_developer(user.id) or is_experiment_user(user.id):
+        return jsonify({'error': 'Not Found'}), 404
+    try:
+        from datetime import timedelta
+        data = request.get_json(silent=True) or {}
+        identity = data.get('identity')
+        if identity not in ('member', 'normal', 'expired_member', 'restore'):
+            return jsonify({'success': False,
+                            'error': 'identity 须为 member/normal/expired_member/restore'}), 400
+        if identity == 'restore':
+            snap = _developer_member_snapshots.pop(user.id, None)
+            if snap is None:
+                return jsonify({'success': False,
+                                'error': '无可恢复的原会员状态（未切换过或后端已重启），当前状态未改动'}), 400
+            user.member_level = snap['member_level']
+            user.member_expire_at = snap['member_expire_at']
+            message = '已恢复原会员状态'
+        else:
+            if user.id not in _developer_member_snapshots:
+                _developer_member_snapshots[user.id] = {
+                    'member_level': user.member_level,
+                    'member_expire_at': user.member_expire_at,
+                }
+            if identity == 'member':
+                user.member_level = 'vip'
+                user.member_expire_at = datetime.now() + timedelta(days=365)
+                message = '已切换为会员'
+            elif identity == 'normal':
+                user.member_level = 'normal'
+                user.member_expire_at = None
+                message = '已切换为普通用户'
+            else:  # expired_member
+                user.member_level = 'vip'
+                user.member_expire_at = datetime.now() - timedelta(days=1)
+                message = '已切换为过期会员'
+        db.session.commit()
+        print(f"DEV_MEMBER_V1 user_id={user.id} identity={identity} "
+              f"member_level={user.member_level} expire_at={user.member_expire_at} "
+              f"is_vip={user.is_vip()} has_snapshot={user.id in _developer_member_snapshots}",
+              flush=True)
+        return jsonify({'success': True, 'message': message,
+                        'identity': identity,
+                        'member_level': user.member_level,
+                        'member_expire_at': user.member_expire_at.isoformat() if user.member_expire_at else None,
+                        'is_vip': user.is_vip(),
+                        'has_snapshot': user.id in _developer_member_snapshots,
+                        'user': user.to_dict()})
+    except Exception as e:
+        db.session.rollback()
+        print(f"DEV_MEMBER_V1 failed user_id={user.id} error={e}", flush=True)
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 # ============================================
@@ -2373,7 +2784,7 @@ def submit_message():
                     description=f"姓名: {name.strip()}\n电话: {phone.strip()}\n留言: {preview}",
                     reply_url=reply_url
                 )
-                print(f"✅ 未关联用户的留言已通知企业微信: phone={phone}")
+                print(f"ENTRY_FIX_V1 留言已通知企业微信: phone={_mask_phone(phone)}")
             except Exception as e:
                 print(f"⚠️ 留言企业微信通知失败: {e}")
 
@@ -2391,13 +2802,11 @@ def submit_message():
 
 @api_bp.route('/messages', methods=['GET'])
 def get_messages():
-    """获取留言列表（管理后台用，需要开发者权限）"""
+    """获取留言列表（管理后台用，ACCOUNT_ISOLATION_V1：管理员权限，不受开发者开关）"""
     try:
-        from auth import is_developer
-        
-        # 检查开发者权限
-        if not is_developer():
-            return jsonify({'error': '无权访问此接口'}), 403
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
         
         # 获取分页参数
         page = request.args.get('page', 1, type=int)
@@ -2425,13 +2834,11 @@ def get_messages():
 
 @api_bp.route('/admin/refund/enable', methods=['POST'])
 def admin_enable_refund():
-    """管理员批准用户退款权限（开发者专用）"""
+    """管理员批准用户退款权限（管理员专用，ACCOUNT_ISOLATION_V1）"""
     try:
-        from auth import is_developer
-
-        # 检查开发者权限
-        if not is_developer():
-            return jsonify({'error': '无权访问此接口'}), 403
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
 
         data = request.get_json()
         user_id = data.get('user_id')
@@ -2463,12 +2870,11 @@ def admin_enable_refund():
 
 @api_bp.route('/admin/refund/users', methods=['GET'])
 def admin_refund_users():
-    """查询用户列表（退款权限管理，开发者专用）"""
+    """查询用户列表（退款权限管理，管理员专用，ACCOUNT_ISOLATION_V1）"""
     try:
-        from auth import is_developer
-
-        if not is_developer():
-            return jsonify({'error': '无权访问此接口'}), 403
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
 
         phone = request.args.get('phone', '').strip()
         page = request.args.get('page', 1, type=int)
@@ -2509,12 +2915,11 @@ def admin_refund_users():
 
 @api_bp.route('/admin/refund/toggle', methods=['POST'])
 def admin_refund_toggle():
-    """切换用户退款权限（开发者专用）"""
+    """切换用户退款权限（管理员专用，ACCOUNT_ISOLATION_V1）"""
     try:
-        from auth import is_developer
-
-        if not is_developer():
-            return jsonify({'error': '无权访问此接口'}), 403
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
 
         data = request.get_json()
         user_id = data.get('user_id')
@@ -2547,13 +2952,13 @@ def admin_refund_toggle():
 
 @api_bp.route('/admin/refund/applications', methods=['GET'])
 def admin_refund_applications():
-    """查看所有退款申请（开发者专用）"""
+    """查看所有退款申请（管理员专用，ACCOUNT_ISOLATION_V1）"""
     try:
-        from auth import is_developer
         from models import RefundApplication
 
-        if not is_developer():
-            return jsonify({'error': '无权访问此接口'}), 403
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
 
         status = request.args.get('status', 'all').strip()
         phone = request.args.get('phone', '').strip()
@@ -2613,11 +3018,11 @@ def admin_refund_applications():
 @api_bp.route('/admin/refund/applications/<int:application_id>/approve', methods=['POST'])
 @api_bp.route('/admin/refund/applications/<int:application_id>/reject', methods=['POST'])
 def admin_refund_decide(application_id):
-    """管理员审批退款（REFUND_FIX_V1：POST + 开发者鉴权，action 显式分支）"""
+    """管理员审批退款（REFUND_FIX_V1：POST + 管理员鉴权 ACCOUNT_ISOLATION_V1，action 显式分支）"""
     try:
-        from auth import is_developer
-        if not is_developer():
-            return jsonify({'error': '无权访问此接口'}), 403
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
         action = 'approve' if request.path.endswith('/approve') else 'reject'
         data = request.get_json(silent=True) or {}
         rejection_reason = (data.get('rejection_reason') or data.get('reason') or '').strip()
@@ -2641,13 +3046,38 @@ def admin_refund_decide(application_id):
         return jsonify({'error': '服务器内部错误'}), 500
 
 
+@api_bp.route('/admin/refund/applications/<int:application_id>/manual-complete', methods=['POST'])
+def admin_refund_manual_complete(application_id):
+    """PROMO_V3 人工退款确认：管理员已在微信后台人工退款后点确认，
+    系统扣回发丝/取消会员并扣回推广佣金。金额服务端核算，不收前端金额。"""
+    try:
+        _admin, err = _check_admin_permission()
+        if err:
+            return err
+        admin = AuthService().get_current_user()
+        from refund_service import RefundService
+        result = RefundService().manual_complete(
+            application_id=application_id,
+            admin_user_id=admin.id if admin else 0)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        db.session.rollback()
+        import logging
+        logging.error(f'[PROMO_V3] Admin manual refund complete error: {e}')
+        return jsonify({'error': '服务器内部错误'}), 500
+
+
 # ==================== 微信虚拟支付 API（iOS端）====================
 
 @api_bp.route("/virtual-pay/create-order", methods=["POST"])
 @login_required
 def create_virtual_pay_order():
-    """创建虚拟支付订单（全平台），用于购买头发丝充值或VIP会员"""
+    """创建虚拟支付订单（全平台），用于购买头发丝充值或VIP会员
+    （PHONE_GATE_V1：未绑手机号 403 PHONE_REQUIRED，开发者/实验/管理员豁免）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'virtual_pay_create_order')
+        if gate:
+            return gate
         import uuid
         from datetime import timedelta
         from virtual_payment_service import WeChatVirtualPayService
@@ -2664,11 +3094,12 @@ def create_virtual_pay_order():
         order_type = data.get("order_type")  # 'recharge' 或 'member'
         amount = data.get("amount")  # 金额（元）
         goods_key = data.get("goods_key")  # 商品键，如 recharge_10, member_vip
-        session_key = data.get("session_key")  # 用户 session_key（从 wx.login 获取）
+        # ENTRY_FIX_V1: session_key 不再由客户端回传（传了也忽略），
+        # 签名时服务端按 user_id 从缓存取，见下方建单前校验。
         env = data.get("env", 0)  # 0=正式环境, 1=沙箱环境
 
-        if not order_type or not amount or not goods_key or not session_key:
-            return jsonify({"error": "参数不完整，需要 session_key"}), 400
+        if not order_type or not amount or not goods_key:
+            return jsonify({"error": "参数不完整"}), 400
 
         # 检查虚拟支付是否已启用
         virtual_pay_service = WeChatVirtualPayService()
@@ -2704,10 +3135,44 @@ def create_virtual_pay_order():
 
         # 开发者/实验账号：建单即发货（免付），订单金额记 0、payment_method 标记，
         # 不污染收入统计；实验优先于开发者标记。DEV_GRANT_V1 / EXPERIMENT_V1
-        is_developer = DEVELOPER_MODE_ENABLED and user.id in DEVELOPER_ACCOUNTS
-        grant_kind = 'experiment' if is_experiment_user(user.id) else ('developer' if is_developer else None)
+        # ACCOUNT_ISOLATION_V1: 免付只认开发者开关+开发者账号（管理员身份不免付）或实验账号
+        dev_grant = DEVELOPER_MODE_ENABLED and user.id in DEVELOPER_ACCOUNTS
+        grant_kind = 'experiment' if is_experiment_user(user.id) else ('developer' if dev_grant else None)
         grant_marker = 'EXPERIMENT_V1' if grant_kind == 'experiment' else 'DEV_GRANT_V1'
         payment_status = "success" if grant_kind else "pending"
+
+        # ENTRY_FIX_V1: 建单前先备好支付参数。普通账号从服务端缓存取
+        # session_key 签名；缓存缺失/过期直接 409 引导重新登录刷新，
+        # 不建 pending 孤儿单。免付（开发者/实验）不调真实支付，
+        # 跳过签名，前端凭 is_developer_mode 直接走成功分支。
+        body = "发型迁移充值" if order_type == "recharge" else "发型迁移陪跑会员"
+        pay_params = None
+        if not grant_kind:
+            from session_key_cache import get_session_key as _cached_session_key
+            session_key = _cached_session_key(user.id, user.openid)
+            if not session_key:
+                print(f"ENTRY_FIX_V1 virtual_pay_session_missing "
+                      f"user_id={user.id}", flush=True)
+                return jsonify({
+                    "success": False,
+                    "error": "登录态已过期，请重新进入小程序后重试",
+                    "code": "SESSION_KEY_EXPIRED",
+                }), 409
+            pay_params = virtual_pay_service.create_virtual_pay_order(
+                user_openid=user.openid,
+                order_no=order_no,
+                amount_yuan=float(amount),
+                goods_id=goods_id,
+                body=body,
+                session_key=session_key,
+                env=env,
+            )
+            print(f"ENTRY_FIX_V1 virtual_pay_session_from_cache "
+                  f"user_id={user.id} order_no={order_no}", flush=True)
+        else:
+            print(f"ENTRY_FIX_V1 virtual_pay_grant_skip_sign "
+                  f"user_id={user.id} order_no={order_no} "
+                  f"grant_kind={grant_kind}", flush=True)
 
         # 根据订单类型创建记录
         if order_type == "recharge":
@@ -2795,18 +3260,6 @@ def create_virtual_pay_order():
 
         db.session.commit()
 
-        # 生成虚拟支付参数（开发者模式下也需要返回，前端逻辑保持一致）
-        body = "发型迁移充值" if order_type == "recharge" else "发型迁移陪跑会员"
-        pay_params = virtual_pay_service.create_virtual_pay_order(
-            user_openid=user.openid,
-            order_no=order_no,
-            amount_yuan=float(amount),
-            goods_id=goods_id,
-            body=body,
-            session_key=session_key,
-            env=env,
-        )
-
         return jsonify({
             "success": True,
             "order_no": order_no,
@@ -2821,92 +3274,119 @@ def create_virtual_pay_order():
         return jsonify({"error": str(e)}), 500
 
 
-@api_bp.route("/virtual-pay/callback", methods=["POST"])
+@api_bp.route("/virtual-pay/callback", methods=["GET", "POST"])
 def virtual_pay_callback():
-    """虚拟支付回调接口，微信服务器在用户完成支付后调用"""
+    """MONEY_FIX_V2 虚拟支付消息推送（微信真实格式）。
+
+    MP后台 开发管理-消息推送 配置本URL + Token（+EncodingAESKey）：
+    GET 做配置验证（验签后回 echostr）；POST 验签后处理
+    xpay_goods_deliver_notify 发货 / xpay_refund_notify 退款扣回，
+    响应 XML ErrCode。Token 未配置 fail-closed 不发货。
+    旧 JSON+自创MD5 格式已删除。
+    """
+    import logging
+    from flask import Response
+    from virtual_payment_service import WeChatVirtualPayService
+    from payment_service import PaymentService
+    from models import MemberOrder
+
+    def xml_reply(code, msg):
+        return Response(
+            f"<xml><ErrCode>{code}</ErrCode>"
+            f"<ErrMsg><![CDATA[{msg}]]></ErrMsg></xml>",
+            status=200, mimetype='application/xml')
+
+    svc = WeChatVirtualPayService()
+    if request.method == 'GET':
+        # 配置验证：签名通过才回 echostr
+        import hashlib as _hl, hmac as _hm
+        token = getattr(svc.config, 'WECHAT_MESSAGE_TOKEN', '') or ''
+        if not token:
+            return xml_reply(1, 'token not configured')
+        expected = svc._msg_signature(token, request.args.get('timestamp', ''),
+                                      request.args.get('nonce', ''))
+        if not _hm.compare_digest(expected, request.args.get('signature', '')):
+            return xml_reply(1, 'signature mismatch')
+        return Response(request.args.get('echostr', ''), status=200,
+                        mimetype='text/plain')
+
+    data = svc.verify_message_push(request.args, request.get_data())
+    if not data:
+        logging.warning('MONEY_FIX_V2 virtual push verify failed, no fulfill')
+        return xml_reply(1, 'verify failed')
+    event = data.get('Event') or ''
+    logging.info(f"MONEY_FIX_V2 virtual push event={event} "
+                 f"out_trade_no={data.get('OutTradeNo') or data.get('MchOrderId')}")
     try:
-        import logging
-        from virtual_payment_service import WeChatVirtualPayService
-        from payment_service import PaymentService
-        from models import MemberOrder
-
-        virtual_pay_service = WeChatVirtualPayService()
-        payment_service = PaymentService()
-
-        callback_data = request.get_json(silent=True) or {}
-        if not callback_data and request.form:
-            callback_data = request.form.to_dict()
-        logging.info(f"虚拟支付回调: IP={request.remote_addr}, data={callback_data}")
-
-        verified_data = virtual_pay_service.verify_callback(callback_data)
-        if not verified_data:
-            logging.warning("MONEY_FIX_V1 回调验签失败，拒绝发货")
-            return jsonify({"return_code": "FAIL", "return_msg": "签名验证失败"}), 400
-
-        if "PayInfo" in verified_data and isinstance(verified_data["PayInfo"], dict):
-            verified_data.update(verified_data["PayInfo"])
-
-        order_no = (verified_data.get("OutTradeNo") or verified_data.get("out_trade_no")
-                    or verified_data.get("outTradeNo"))
-        if not order_no:
-            logging.error(f"虚拟支付回调缺少订单号，数据: {verified_data}")
-            return jsonify({"return_code": "FAIL", "return_msg": "订单号缺失"}), 400
-
-        pay_status = verified_data.get("Status")
-        if pay_status is None:
-            pay_status = verified_data.get("result_code") or verified_data.get("status")
-
-        if pay_status in ("SUCCESS", "success", "0", 0):
-            transaction_id = (verified_data.get("TransactionId") or verified_data.get("transaction_id")
-                              or verified_data.get("transactionId") or f"VIRTUAL_{order_no}")
+        if event == 'xpay_goods_deliver_notify':
+            order_no = data.get('OutTradeNo') or ''
+            openid = data.get('OpenId') or ''
+            goods = data.get('GoodsInfo') if isinstance(data.get('GoodsInfo'), dict) else {}
+            pay_info = data.get('WeChatPayInfo') if isinstance(data.get('WeChatPayInfo'), dict) else {}
             order = RechargeRecord.query.filter_by(order_no=order_no).first()
-            if order:
-                callback_fee = (verified_data.get("Fee") or verified_data.get("total_fee") or 0)
-                callback_amount = float(callback_fee) / 100
-                if callback_amount <= 0 or abs(float(order.amount) - callback_amount) > 0.01:  # MONEY_FIX_V1 无金额也拒绝
-                    logging.error(f"充值回调金额不匹配：订单={order.amount}, 回调={callback_amount}, raw_fee={callback_fee}")
-                    return jsonify({"return_code": "FAIL", "return_msg": "金额不匹配"}), 400
-                result = payment_service.process_recharge_success(order_no, transaction_id)
-                if result['success']:
-                    logging.info(f"虚拟支付充值回调成功: {order_no}, 金额={order.amount}")
-                    return jsonify({"return_code": "SUCCESS", "return_msg": "OK"})
-                else:
-                    logging.error(f"虚拟支付充值回调处理失败: {order_no}, error={result.get('error')}")
-                    return jsonify({"return_code": "FAIL", "return_msg": result.get('error', '处理失败')}), 500
-            else:
+            is_member = False
+            if not order:
                 order = MemberOrder.query.filter_by(order_no=order_no).first()
-                if order:
-                    callback_fee = (verified_data.get("Fee") or verified_data.get("total_fee") or 0)
-                    callback_amount = float(callback_fee) / 100
-                    if callback_amount <= 0 or abs(float(order.amount) - callback_amount) > 0.01:  # MONEY_FIX_V1 无金额也拒绝
-                        logging.error(f"会员回调金额不匹配：订单={order.amount}, 回调={callback_amount}, raw_fee={callback_fee}")
-                        return jsonify({"return_code": "FAIL", "return_msg": "金额不匹配"}), 400
-                    result = payment_service.process_member_success(order_no, transaction_id)
-                    if result['success']:
-                        logging.info(f"虚拟支付会员回调成功: {order_no}")
-                        return jsonify({"return_code": "SUCCESS", "return_msg": "OK"})
-                    else:
-                        logging.error(f"虚拟支付会员回调处理失败: {order_no}, error={result.get('error')}")
-                        return jsonify({"return_code": "FAIL", "return_msg": result.get('error', '处理失败')}), 500
-                else:
-                    logging.error(f"虚拟支付回调找不到订单: {order_no}")
-                    return jsonify({"return_code": "FAIL", "return_msg": "订单不存在"}), 404
-
-            return jsonify({"return_code": "SUCCESS", "return_msg": "OK"})
-        else:
-            order = RechargeRecord.query.filter_by(order_no=order_no).first() or \
-                    MemberOrder.query.filter_by(order_no=order_no).first()
-            if order:
-                order.payment_status = "failed"
-                db.session.commit()
-                logging.warning(f"虚拟支付回调支付失败: {order_no}, status={pay_status}")
-
-            return jsonify({"return_code": "FAIL", "return_msg": "支付失败"})
-
+                is_member = order is not None
+            if not order:
+                return xml_reply(1, 'order not found')
+            owner = User.query.get(order.user_id)
+            if not owner or (openid and owner.openid != openid):
+                logging.warning(f'MONEY_FIX_V2 virtual push openid mismatch order_no={order_no}')
+                return xml_reply(1, 'openid mismatch')
+            # 道具与金额核对：ActualPrice(分) 必须等于订单金额
+            actual_fen = goods.get('ActualPrice')
+            if actual_fen in (None, ''):
+                return xml_reply(1, 'amount missing')
+            if abs(float(order.amount) - int(actual_fen) / 100) > 0.005:
+                logging.warning(f'MONEY_FIX_V2 virtual push amount mismatch order_no={order_no}')
+                return xml_reply(1, 'amount mismatch')
+            goods_key = 'member_vip' if is_member else f"recharge_{int(float(order.amount))}"
+            expected_goods = svc.get_goods_id(goods_key)
+            if goods.get('ProductId') and expected_goods and goods['ProductId'] != expected_goods:
+                return xml_reply(1, 'goods mismatch')
+            if str(goods.get('Quantity') or '1') != '1':
+                return xml_reply(1, 'quantity mismatch')
+            transaction_id = (pay_info.get('TransactionId')
+                              or pay_info.get('MchOrderNo')
+                              or f"VIRTUAL_{order_no}")
+            if is_member:
+                result = PaymentService().process_member_success(
+                    order_no, transaction_id,
+                    expected_amount=int(actual_fen) / 100)
+            else:
+                result = PaymentService().process_recharge_success(
+                    order_no, transaction_id,
+                    expected_amount=int(actual_fen) / 100)
+            if result.get('success'):
+                return xml_reply(0, 'success')
+            logging.error(f"MONEY_FIX_V2 virtual fulfill failed order_no={order_no} "
+                          f"error={result.get('error')}")
+            return xml_reply(1, result.get('error', 'fulfill failed'))
+        if event == 'xpay_refund_notify':
+            ret_code = data.get('RetCode')
+            if ret_code in (None, ''):
+                # MONEY_COMP_V1 RetCode缺失不能当退款失败吞掉，
+                # 返回失败让微信重推，避免漏扣回。
+                logging.warning('MONEY_COMP_V1 xpay_refund RetCode missing, ask retry')
+                return xml_reply(1, 'retcode missing')
+            if str(ret_code) != '0':
+                return xml_reply(0, 'success')  # 退款失败无需扣回
+            order_no = data.get('MchOrderId') or data.get('OutTradeNo') or ''
+            refund_no = data.get('MchRefundId') or data.get('WxRefundId') or ''
+            refund_fee = data.get('RefundFee')
+            if not order_no or not refund_no or refund_fee in (None, ''):
+                return xml_reply(1, 'refund fields missing')
+            result = PaymentService().process_refund_success(
+                order_no, refund_no, int(refund_fee) / 100)
+            if result.get('success'):
+                return xml_reply(0, 'success')
+            return xml_reply(1, result.get('error', 'refund failed'))
+        logging.info(f'MONEY_FIX_V2 virtual push ignored event={event}')
+        return xml_reply(0, 'success')
     except Exception as e:
-        import logging
-        logging.error(f"虚拟支付回调处理失败: {e}", exc_info=True)
-        return jsonify({"return_code": "FAIL", "return_msg": str(e)}), 500
+        logging.error(f'MONEY_FIX_V2 virtual push exception: {e}', exc_info=True)
+        return xml_reply(1, 'internal error')
 
 
 @api_bp.route("/virtual-pay/order-status/<order_no>", methods=["GET"])
@@ -2976,18 +3456,20 @@ def virtual_pay_notify_success():
         from virtual_payment_service import WeChatVirtualPayService
         import os as _os
         _env = 1 if _os.getenv("WECHAT_PAY_ENV", "production") == "sandbox" else 0
-        query = WeChatVirtualPayService().query_order(order_no, env=_env)
-        qdata = query.get("data") or {}
-        qstatus = str(query.get("status") or qdata.get("status") or qdata.get("trade_state") or "").upper()
-        if not query.get("success") or qstatus not in ("SUCCESS", "PAID", "0"):
-            logging.warning(f"MONEY_FIX_V1 notify-success 查单未确认已支付，不发货: {order_no} status={qstatus}")
+        query = WeChatVirtualPayService().query_order(
+            order_no, env=_env, openid=user.openid)
+        if not query.get("success") or not query.get("paid"):
+            logging.warning(f"MONEY_FIX_V2 notify-success 查单未确认已支付，不发货: "
+                            f"{order_no} status={query.get('status')}")
             return jsonify({"success": False, "payment_status": "pending",
                             "message": "等待微信支付确认"}), 202
-        transaction_id = qdata.get("transaction_id") or qdata.get("TransactionId") or f"QUERY_{order_no}"
+        transaction_id = query.get("transaction_id") or f"QUERY_{order_no}"
         if isinstance(order, RechargeRecord):
-            result = PaymentService().process_recharge_success(order_no, transaction_id)
+            result = PaymentService().process_recharge_success(
+                order_no, transaction_id, expected_amount=query.get("amount_yuan"))
         else:
-            result = PaymentService().process_member_success(order_no, transaction_id)
+            result = PaymentService().process_member_success(
+                order_no, transaction_id, expected_amount=query.get("amount_yuan"))
         if result.get('success'):
             logging.info(f"MONEY_FIX_V1 查单确认后发货成功: {order_no}")
             return jsonify({"success": True, "message": "订单处理成功"})
@@ -3046,7 +3528,9 @@ def query_virtual_pay_order(order_no):
                             if trade_state == 'SUCCESS':
                                 payment_service = PaymentService()
                                 transaction_id = result.get('transaction_id', f"QUERY_{order_no}")
-                                process_result = payment_service.process_recharge_success(order_no, transaction_id)
+                                process_result = payment_service.process_recharge_success(
+                                    order_no, transaction_id,
+                                    expected_amount=result.get('amount'))
 
                                 if process_result['success']:
                                     return jsonify({
@@ -3084,6 +3568,41 @@ def query_virtual_pay_order(order_no):
 # 推广返佣相关接口
 # ============================================
 
+@api_bp.route('/admin/referral/barber-shop', methods=['POST'])
+def admin_barber_shop_toggle():
+    """PROMO_V3 理发师店家渠道开通/关闭（管理员专属，非管理员404）。
+
+    body {user_id, enabled}。店家用自己的推广码/营销二维码推广，
+    客户实付店家得5%佣金，累计满100元可提（普通推广者满10元）。
+    关闭只改门槛与身份标记，已发佣金/推广关系不回收。
+    """
+    _admin, err = _check_admin_permission()
+    if err:
+        return err
+    try:
+        data = request.get_json(silent=True) or {}
+        user_id = data.get('user_id')
+        enabled = data.get('enabled')
+        if not user_id or not isinstance(enabled, bool):
+            return jsonify({'success': False, 'error': '需要 user_id 与 enabled(bool)'}), 400
+        target = User.query.get(user_id)
+        if not target or getattr(target, 'is_deactivated', False):
+            return jsonify({'success': False, 'error': '用户不存在或已注销'}), 404
+        target.is_barber_shop = enabled
+        target.barber_shop_since = datetime.now() if enabled else None
+        db.session.commit()
+        print(f"PROMO_V3 barber_shop user_id={target.id} enabled={enabled} "
+              f"by_admin={_admin.id}")
+        return jsonify({'success': True, 'user_id': target.id,
+                        'is_barber_shop': bool(target.is_barber_shop),
+                        'min_threshold': 100.0 if enabled else 10.0})
+    except Exception as e:
+        db.session.rollback()
+        import logging
+        logging.error(f'[PROMO_V3] barber shop toggle error: {e}')
+        return jsonify({'success': False, 'error': '服务器内部错误'}), 500
+
+
 @api_bp.route('/referral/qrcode', methods=['POST'])
 @login_required
 def referral_qrcode():
@@ -3120,8 +3639,9 @@ def referral_qrcode_image():
         if not qrcode_url:
             return jsonify({'error': '二维码URL不存在'}), 404
 
-        import requests as req
-        resp = req.get(qrcode_url, timeout=10)
+        # SEC_FILE_V1 二维码图（OSS）白名单安全下载
+        resp = safe_download(qrcode_url, max_bytes=IMAGE_MAX_BYTES,
+                             timeout=(5, 10), kind='image')
         if resp.status_code != 200:
             return jsonify({'error': '图片获取失败'}), 500
 
@@ -3142,30 +3662,38 @@ def proxy_resource():
     示例: /api/proxy/resource?url=https%3A%2F%2Foss.example.com%2Fimage.png
     """
     try:
-        from urllib.parse import unquote
+        # SEC_FILE_V1 限流与 proxy/video 同口径：单用户+IP 每分钟30次
+        allowed, _, retry_after = check_rate_limit(
+            f"proxy_resource:{g.current_user.id}:{get_client_ip()}",
+            max_requests=30, window_seconds=60)
+        if not allowed:
+            return jsonify({'error': '请求过于频繁，请稍后再试',
+                            'retry_after': retry_after}), 429
+        from urllib.parse import unquote, urlparse
         target_url = request.args.get('url', '')
 
         if not target_url:
             return jsonify({'error': '缺少 url 参数'}), 400
 
         target_url = unquote(target_url)
-        print(f'[Proxy] Requesting URL: {target_url[:100]}...')
-
-        # 安全检查：只允许代理白名单中的域名
-        allowed_domains = [
-            'oss-cn-shanghai.aliyuncs.com',
-            'hair-transfer-bucket.oss-cn-shanghai.aliyuncs.com',
-            'rh-images-tos.xiaoyaoyou.com',  # RunningHub 视频存储
-        ]
-
-        from urllib.parse import urlparse
         parsed = urlparse(target_url)
-        if parsed.hostname not in allowed_domains:
-            print(f'[Proxy] Domain not in whitelist: {parsed.hostname}')
-            return jsonify({'error': '域名不在白名单中'}), 403
+        print(f'[Proxy] SEC_FILE_V1 user={g.current_user.id} host={parsed.hostname}')
 
-        import requests as req
-        resp = req.get(target_url, timeout=120)
+        # SEC_FILE_V1 统一安全下载：https 白名单/公网DNS/重定向逐跳
+        # 校验/大小上限/媒体魔数（按扩展名定 kind）
+        _path = parsed.path.lower()
+        if _path.endswith(('.mp4', '.mov', '.webm')):
+            _kind, _max = 'video', VIDEO_MAX_BYTES
+        elif _path.endswith(('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp')):
+            _kind, _max = 'image', IMAGE_MAX_BYTES
+        else:
+            return jsonify({'error': '不支持的资源类型'}), 400
+        try:
+            resp = safe_download(target_url, max_bytes=_max,
+                                 timeout=(10, 120), kind=_kind)
+        except SafeDownloadError as e:
+            print(f'[Proxy] SEC_FILE_V1 blocked: {e}')
+            return jsonify({'error': '域名不在白名单中'}), 403
         if resp.status_code != 200:
             print(f'[Proxy] OSS request failed with status: {resp.status_code}')
             return jsonify({'error': '资源获取失败'}), 500
@@ -3212,27 +3740,27 @@ def proxy_video():
             return jsonify({'error': '缺少 url 参数'}), 400
 
         target_url = unquote(target_url)
-        print(f'[Video Proxy] SEC_PROXY_V1 user={g.current_user.id} Requesting URL: {target_url[:100]}...')
-
-        # 安全检查：只允许代理白名单中的域名
-        allowed_domains = [
-            'rh-images-tos.xiaoyaoyou.com',  # RunningHub 视频存储
-        ]
-
         from urllib.parse import urlparse
         parsed = urlparse(target_url)
-        if parsed.hostname not in allowed_domains:
-            print(f'[Video Proxy] Domain not in whitelist: {parsed.hostname}')
-            return jsonify({'error': '域名不在白名单中'}), 403
+        print(f'[Video Proxy] SEC_PROXY_V1+SEC_FILE_V1 user={g.current_user.id} host={parsed.hostname}')
 
-        import requests as req
         # Forward range headers for video seeking support
         forward_headers = {}
         if request.headers.get('Range'):
             forward_headers['Range'] = request.headers.get('Range')
-        
-        resp = req.get(target_url, timeout=120, stream=True, headers=forward_headers)
+
+        # SEC_FILE_V1 流式安全下载：https 白名单/公网DNS/重定向逐跳
+        # 校验/200MB 上限/视频 Content-Type；生成器结束才关连接
+        _stream_cm = safe_stream(target_url, max_bytes=VIDEO_MAX_BYTES,
+                                 timeout=(10, 120), kind='video',
+                                 headers=forward_headers)
+        try:
+            resp = _stream_cm.__enter__()
+        except SafeDownloadError as e:
+            print(f'[Video Proxy] SEC_FILE_V1 blocked: {e}')
+            return jsonify({'error': '域名不在白名单中'}), 403
         if resp.status_code not in [200, 206]:
+            _stream_cm.__exit__(None, None, None)
             print(f'[Video Proxy] Request failed with status: {resp.status_code}')
             return jsonify({'error': '资源获取失败'}), 500
 
@@ -3255,8 +3783,11 @@ def proxy_video():
         # Use streaming response for large files
         from flask import Response
         def generate():
-            for chunk in resp.iter_content(chunk_size=8192):
-                yield chunk
+            try:
+                for chunk in resp.iter_content(chunk_size=8192):
+                    yield chunk
+            finally:
+                _stream_cm.__exit__(None, None, None)
         
         return Response(generate(), status=resp.status_code, headers=response_headers)
 
@@ -3325,17 +3856,22 @@ def piggy_bank_stats():
 @api_bp.route('/referral/consume-cash', methods=['POST'])
 @login_required
 def consume_cash():
-    """本地消费：用现金余额购买发丝"""
+    """本地消费：用现金余额购买发丝（PHONE_GATE_V1：未绑手机号 403）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'referral_consume_cash')
+        if gate:
+            return gate
         from referral_service import ReferralService
         referral_service = ReferralService()
         user = g.current_user
         data = request.get_json()
         amount = data.get('amount')
-
-        if not amount or amount <= 0:
+        try:
+            amount = float(amount)
+        except (TypeError, ValueError):
             return jsonify({'error': '请输入有效金额'}), 400
-
+        if amount <= 0:
+            return jsonify({'error': '请输入有效金额'}), 400
         result = referral_service.consume_cash_for_hairs(user.id, amount)
         if result.get('success'):
             return jsonify(result)
@@ -3349,18 +3885,25 @@ def consume_cash():
 @api_bp.route('/referral/withdraw', methods=['POST'])
 @login_required
 def withdraw_cash():
-    """提现到微信零钱"""
+    """提现到微信零钱（PHONE_GATE_V1：未绑手机号 403 PHONE_REQUIRED）"""
     try:
+        gate = _phone_gate_response(g.current_user, 'referral_withdraw')
+        if gate:
+            return gate
         from referral_service import ReferralService
         referral_service = ReferralService()
         user = g.current_user
         data = request.get_json()
         amount = data.get('amount')
-
-        if not amount or amount <= 0:
+        try:
+            amount = float(amount)
+        except (TypeError, ValueError):
             return jsonify({'error': '请输入有效金额'}), 400
-
+        if amount <= 0:
+            return jsonify({'error': '请输入有效金额'}), 400
         result = referral_service.withdraw_cash(user.id, amount)
+        if result.get('status') == 'processing':
+            return jsonify(result), 202
         if result.get('success'):
             return jsonify(result)
         else:
@@ -3396,6 +3939,23 @@ def withdrawal_records():
 
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+@api_bp.route('/admin/referral/withdrawal-reconcile', methods=['POST'])
+def admin_withdrawal_reconcile():
+    """MONEY_FIX_V2 提现对账（管理员专属，非管理员404）。
+    body {withdrawal_id}：查微信单，成功收尾/确定失败退预扣/
+    未知保持processing。可反复调用，不会双付。"""
+    _admin, err = _check_admin_permission()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    withdrawal_id = data.get('withdrawal_id')
+    if not withdrawal_id:
+        return jsonify({'success': False, 'error': '需要 withdrawal_id'}), 400
+    from referral_service import ReferralService
+    result = ReferralService().reconcile_withdrawal(withdrawal_id)
+    return jsonify(result), (200 if result.get('success') else 202)
 
 
 # ============================================
@@ -3821,7 +4381,7 @@ def chat_reply():
             if msg:
                 msg.status = 'processing'
                 db.session.commit()
-                print(f"✅ 留言已标记为处理中: id={msg.id}, phone={identifier}")
+                print(f"ENTRY_FIX_V1 留言已标记为处理中: id={msg.id}, phone={_mask_phone(identifier)}")
 
             return render_template_string('''
                 <html><head><meta charset="utf-8"><title>已收到回复</title></head>
@@ -4026,7 +4586,9 @@ def get_financial_summary():
 
 
 # ============================================
-# 开发者端客户档案 API
+# 管理员端客户档案 API（ACCOUNT_ISOLATION_V1）
+# 路径保留 /dev/* 兼容前端；鉴权认 is_admin，不受开发者开关影响，
+# 关开发者模式堵免付时管理员大盘/客户档案/今日动态照常可用。
 # ============================================
 
 def _mask_phone(phone):
@@ -4034,15 +4596,6 @@ def _mask_phone(phone):
     if not phone or len(phone) < 7:
         return phone
     return phone[:3] + '****' + phone[7:]
-
-
-def _check_dev_permission():
-    """检查开发者权限，非开发者返回 404（不暴露接口存在）"""
-    auth_service = AuthService()
-    user = auth_service.get_current_user()
-    if not user or not is_developer(user.id):
-        return None, (jsonify({'success': False, 'error': '资源不存在'}), 404)
-    return user, None
 
 
 @api_bp.route('/dev/dashboard', methods=['GET'])
@@ -4053,7 +4606,7 @@ def dev_dashboard():
     - 资产总览（总用户数、流通发丝总量、累计充值金额、人均充值）
     - Redis 缓存 300 秒
     """
-    user, err = _check_dev_permission()
+    user, err = _check_admin_permission()
     if err:
         return err
 
@@ -4143,7 +4696,7 @@ def dev_customers():
     - 筛选支持：member_level, user_type, phone（模糊）, nickname（模糊）
     - 手机号脱敏
     """
-    user, err = _check_dev_permission()
+    user, err = _check_admin_permission()
     if err:
         return err
 
@@ -4241,7 +4794,7 @@ def dev_customer_detail(customer_id):
     - 返回完整用户信息 + 最近 10 条消费/财务/充值记录
     - Redis 缓存 120 秒
     """
-    user, err = _check_dev_permission()
+    user, err = _check_admin_permission()
     if err:
         return err
 
@@ -4298,6 +4851,7 @@ def dev_customer_detail(customer_id):
                 'total_referral_earnings': float(target_user.total_referral_earnings or 0),
                 'referral_code': target_user.referral_code,
                 'referral_count': target_user.referral_count or 0,
+                'is_barber_shop': bool(getattr(target_user, 'is_barber_shop', False)),
                 'created_at': target_user.created_at.isoformat() if target_user.created_at else None,
                 'updated_at': target_user.updated_at.isoformat() if target_user.updated_at else None,
             },
@@ -4324,7 +4878,7 @@ def dev_search():
     - 参数：phone（完整手机号，精确匹配）
     - 返回客户详情，额外返回 found: true/false
     """
-    user, err = _check_dev_permission()
+    user, err = _check_admin_permission()
     if err:
         return err
 
@@ -4386,6 +4940,7 @@ def dev_search():
                 'total_referral_earnings': float(target_user.total_referral_earnings or 0),
                 'referral_code': target_user.referral_code,
                 'referral_count': target_user.referral_count or 0,
+                'is_barber_shop': bool(getattr(target_user, 'is_barber_shop', False)),
                 'created_at': target_user.created_at.isoformat() if target_user.created_at else None,
                 'updated_at': target_user.updated_at.isoformat() if target_user.updated_at else None,
             },
@@ -4410,7 +4965,7 @@ def dev_today():
     - 今日消费笔数（按 service_type 分组）
     - Redis 缓存 60 秒
     """
-    user, err = _check_dev_permission()
+    user, err = _check_admin_permission()
     if err:
         return err
 
@@ -4573,7 +5128,6 @@ def generate_drawing_video():
     """生成手绘视频"""
     try:
         import os
-        import httpx
         user = g.current_user
         data = request.get_json() or {}
         style = data.get('style', 'pencil')
@@ -4621,6 +5175,12 @@ def generate_drawing_video():
         sketch_url = data.get('sketch_url')
         new_sketch_url = None
         original_result_url = None  # 保存原始图片 URL（重新生成时需要返回给前端）
+        # RESULT_CACHE_V1 手绘视频缓存key（下方两条路径分别赋值）；
+        # force_regenerate=true 绕过缓存真生成（与 regenerate_sketch
+        # 重新生成素描是两个独立开关，可同时传）
+        _rc_cache_key = None
+        from result_cache import force_regenerate as _rc_force_fn
+        _rc_force = _rc_force_fn(data)
 
         if regenerate_sketch:
             import uuid
@@ -4684,8 +5244,9 @@ def generate_drawing_video():
                 base_dir = os.path.dirname(os.path.abspath(__file__))
 
                 if result_path.startswith('/static/'):
-                    local_full = os.path.join(base_dir, result_path.lstrip('/'))
-                    if os.path.exists(local_full):
+                    # SEC_FILE_V1 containment：../ 穿越出 static 一律不存在
+                    local_full = safe_static_path(base_dir, result_path)
+                    if local_full and os.path.exists(local_full):
                         import shutil
                         shutil.copy(local_full, result_local)
                         file_size = os.path.getsize(local_full)
@@ -4694,20 +5255,71 @@ def generate_drawing_video():
                         print(f"📹 视频生成 - 原图本地文件不存在: {local_full}")
                         return jsonify({'success': False, 'error': '原图文件不存在'}), 400
                 else:
-                    with httpx.Client(verify=certifi.where(), timeout=60) as client:
-                        resp = client.get(result_url)
-                        resp.raise_for_status()
-                        with open(result_local, 'wb') as f:
-                            f.write(resp.content)
+                    # SEC_FILE_V1 客户 result_url 白名单安全下载
+                    safe_download_to_file(result_url, result_local,
+                                          max_bytes=IMAGE_MAX_BYTES,
+                                          timeout=(10, 60), kind='image')
                     print(f"📹 视频生成 - 原图已下载: {result_local}")
+
+                # RESULT_CACHE_V1 手绘视频(重生成素描)缓存：原图+风格
+                # 相同命中给旧视频+旧素描，不传OSS/不调百炼/不生成
+                # 视频，仍按视频费+综合费 bundle 正常扣费
+                from app import _rc_key, _rc_lookup
+                from result_cache import image_fingerprint as _rc_fp
+                _rc_cache_key = _rc_key('drawing_video', {
+                    'source': _rc_fp(result_local, original_result_url),
+                    'style': str(style), 'mode': str(mode),
+                    'regenerate_sketch': True,
+                })
+                _rc_entry = _rc_lookup(_rc_cache_key, 'drawing_video',
+                                       _rc_force)
+                if _rc_entry:
+                    import uuid as _uuid
+                    _video_url = _rc_entry['result_url']
+                    if _video_url.startswith('/static/'):
+                        _video_url = get_full_url(_video_url)
+                    _charges = [{
+                        'service_type': service_type,
+                        'task_id': str(_uuid.uuid4()),
+                        'kwargs': {'result_url': _video_url,
+                                   'sketch_url': _rc_entry.get('sketch_url')},
+                    }, {
+                        'service_type': 'combined',
+                        'task_id': str(_uuid.uuid4()),
+                        'kwargs': {
+                            'result_url': original_result_url
+                            or _rc_entry.get('sketch_url'),
+                            'sketch_url': _rc_entry.get('sketch_url'),
+                        },
+                    }]
+                    _consume = hair_service.consume_hairs_bundle(
+                        user, _charges)
+                    if not _consume['success']:
+                        return jsonify(_consume), 400
+                    print(f"RESULT_CACHE_V1 手绘视频命中扣费成功: "
+                          f"user_id={user.id}, "
+                          f"total_cost={_consume['hairs_consumed']}")
+                    return jsonify({
+                        'success': True,
+                        'video_url': _video_url,
+                        'cost': _consume['hairs_consumed'],
+                        'remaining_hairs': _consume['remaining_total'],
+                        'mode': mode,
+                        'sketch_url': _rc_entry.get('sketch_url'),
+                        'result_url': original_result_url,
+                        'cached': True,
+                        'cache_hit': True,
+                    })
 
                 result_oss_url = upload_to_oss(result_local)
                 print(f"📹 视频生成 - 原图已上传OSS: {result_oss_url}")
 
-                sketch_filename = f"sketch_{uuid.uuid4().hex[:12]}_{style}.png"
+                # SEC_FILE_V1 style 净化防文件名穿越 + safe_join
+                _safe_style = re.sub(r'[^A-Za-z0-9_-]', '_', str(style))[:32]
+                sketch_filename = f"sketch_{uuid.uuid4().hex[:12]}_{_safe_style}.png"
                 results_dir = os.path.join(base_dir, 'static', 'results')
                 os.makedirs(results_dir, exist_ok=True)
-                sketch_local_path = os.path.join(results_dir, sketch_filename)
+                sketch_local_path = safe_join(results_dir, sketch_filename)
 
                 converter = BailianSketchConverter()
                 sketch_result_url, sketch_info = converter.convert(
@@ -4718,11 +5330,22 @@ def generate_drawing_video():
                 print(f"📹 视频生成 - 素描转换完成: result_url={sketch_result_url}, info_success={sketch_info.get('success', False)}")
 
                 if sketch_result_url and sketch_result_url.startswith('http'):
-                    with httpx.Client(verify=certifi.where(), timeout=60) as client:
-                        resp = client.get(sketch_result_url)
-                        resp.raise_for_status()
-                        with open(sketch_local_path, 'wb') as f:
-                            f.write(resp.content)
+                    # SEC_FILE_V1 百炼素描结果白名单安全下载
+                    safe_download_to_file(sketch_result_url, sketch_local_path,
+                                          max_bytes=IMAGE_MAX_BYTES,
+                                          timeout=(10, 60), kind='image')
+                    # RESULT_GUARD_V1 手绘重生成素描扣费前校验（原无空白检测）
+                    _ok, _reason, _ = validate_image_result(
+                        sketch_local_path, service_type='combined_sketch',
+                        input_path=result_local, compare_input=True)
+                    if not _ok:
+                        remove_file_quietly(sketch_local_path)
+                        return jsonify({
+                            'success': False,
+                            'error': '这次生成的结果无效，本次未扣费。请换个素描风格或稍后重试。',
+                            'message': '这次生成的结果无效，本次未扣费。请换个素描风格或稍后重试。',
+                            'code': 'RESULT_INVALID',
+                        }), 400
                     new_sketch_url = get_full_url(f"/static/results/{sketch_filename}")
                     sketch_url = new_sketch_url
                     print(f"📹 视频生成 - 新素描已保存: {sketch_local_path}, URL: {new_sketch_url}")
@@ -4758,6 +5381,47 @@ def generate_drawing_video():
         
         print(f"📹 视频生成 - 使用 sketch_url: {sketch_url}")
 
+        # RESULT_CACHE_V1 手绘视频缓存：素描图+风格相同命中给旧视频，
+        # 不生成视频，仍只收视频费正常扣费（综合费口径不变）
+        if not regenerate_sketch:
+            from app import _rc_key, _rc_lookup, get_full_url as _rc_full
+            from result_cache import image_fingerprint as _rc_fp
+            _rc_local = safe_static_path(
+                os.path.dirname(os.path.abspath(__file__)), sketch_url)
+            _rc_cache_key = _rc_key('drawing_video', {
+                'source': _rc_fp(
+                    _rc_local if _rc_local and os.path.exists(_rc_local)
+                    else None, sketch_url),
+                'style': str(style), 'mode': str(mode),
+                'regenerate_sketch': False,
+            })
+            _rc_entry = _rc_lookup(_rc_cache_key, 'drawing_video', _rc_force)
+            if _rc_entry:
+                import uuid as _uuid
+                _video_url = _rc_entry['result_url']
+                if _video_url.startswith('/static/'):
+                    _video_url = _rc_full(_video_url)
+                _consume = hair_service.consume_hairs_bundle(user, [{
+                    'service_type': service_type,
+                    'task_id': str(_uuid.uuid4()),
+                    'kwargs': {'result_url': _video_url,
+                               'sketch_url': sketch_url},
+                }])
+                if not _consume['success']:
+                    return jsonify(_consume), 400
+                print(f"RESULT_CACHE_V1 手绘视频命中扣费成功: "
+                      f"user_id={user.id}, "
+                      f"total_cost={_consume['hairs_consumed']}")
+                return jsonify({
+                    'success': True,
+                    'video_url': _video_url,
+                    'cost': _consume['hairs_consumed'],
+                    'remaining_hairs': _consume['remaining_total'],
+                    'mode': mode,
+                    'cached': True,
+                    'cache_hit': True,
+                })
+
         import tempfile
 
         local_image = tempfile.mktemp(suffix='.png', prefix='sketch_')
@@ -4770,44 +5434,56 @@ def generate_drawing_video():
             print(f"📹 视频生成 - 解析路径: url_path={url_path}")
 
             # 支持本地文件路径（/static/...）
+            # SEC_FILE_V1 containment：../ 穿越出 static 一律不存在，
+            # 且不再把服务器路径/目录清单回给客户
             if url_path.startswith('/static/'):
                 base_dir = os.path.dirname(os.path.abspath(__file__))
-                local_path = os.path.join(base_dir, url_path.lstrip('/'))
-                print(f"📹 视频生成 - 本地路径: {local_path}, 存在: {os.path.exists(local_path)}")
-                
-                if os.path.exists(local_path):
+                local_path = safe_static_path(base_dir, url_path)
+                if local_path and os.path.exists(local_path):
                     import shutil
                     shutil.copy(local_path, local_image)
                     print(f"📹 视频生成 - 文件已复制到临时位置: {local_image}")
                 else:
-                    # 列出 results 目录帮助调试
-                    results_dir = os.path.join(base_dir, 'static', 'results')
-                    if os.path.exists(results_dir):
-                        files = os.listdir(results_dir)
-                        print(f"📹 视频生成 - results 目录文件列表: {files[:10]}")  # 只显示前10个
-                    
                     return jsonify({
-                        'success': False, 
-                        'error': f'素描文件不存在: {os.path.basename(local_path)}。请重新生成素描后再试。',
-                        'debug': {
-                            'requested_path': local_path,
-                            'results_dir_exists': os.path.exists(results_dir),
-                            'available_files': os.listdir(results_dir) if os.path.exists(results_dir) else []
-                        }
+                        'success': False,
+                        'error': '素描文件不存在。请重新生成素描后再试。',
                     }), 400
             else:
-                # 下载远程文件
+                # SEC_FILE_V1 客户 sketch_url 白名单安全下载
                 print(f"📹 视频生成 - 下载远程文件: {sketch_url}")
-                with httpx.Client(verify=certifi.where(), timeout=60) as client:
-                    resp = client.get(sketch_url)
-                    resp.raise_for_status()
-                    with open(local_image, 'wb') as f:
-                        f.write(resp.content)
+                safe_download_to_file(sketch_url, local_image,
+                                      max_bytes=IMAGE_MAX_BYTES,
+                                      timeout=(10, 60), kind='image')
                 print(f"📹 视频生成 - 远程文件已下载: {local_image}")
+
+            # RESULT_GUARD_V1 输入素描空白校验：空白素描生成的手绘视频必无效，
+            # 生成前拦截、未扣费（历史存量空白素描也挡在这里）
+            _ok, _reason, _ = validate_image_result(
+                local_image, service_type='drawing_video_input')
+            if not _ok:
+                return jsonify({
+                    'success': False,
+                    'error': '这张素描图是空白的，本次未扣费。请重新生成素描后再做手绘视频。',
+                    'message': '这张素描图是空白的，本次未扣费。请重新生成素描后再做手绘视频。',
+                    'code': 'RESULT_INVALID',
+                }), 400
 
             from drawing_video_generator import DrawingVideoGenerator
             generator = DrawingVideoGenerator()
             video_path = generator.generate_video(local_image, style=style)
+
+            # RESULT_GUARD_V1 手绘视频输出校验（上传/扣费前）：容器/解码/
+            # 时长/抽帧空白/帧间变化，失败删文件、不扣费不写历史
+            _ok, _reason, _ = validate_video_result(
+                video_path, service_type='drawing_video')
+            if not _ok:
+                remove_file_quietly(video_path)
+                return jsonify({
+                    'success': False,
+                    'error': '这次生成的结果无效，本次未扣费。请稍后重试。',
+                    'message': '这次生成的结果无效，本次未扣费。请稍后重试。',
+                    'code': 'RESULT_INVALID',
+                }), 400
 
             from app import upload_to_oss
             video_url = upload_to_oss(video_path)
@@ -4846,12 +5522,37 @@ def generate_drawing_video():
                   f"total_cost={consume_result['hairs_consumed']}, "
                   f"remaining_total={consume_result.get('remaining_total')}")
 
+            # RESULT_CACHE_V1 真生成成功且已扣费后入缓存（force 时
+            # 覆盖）：本地留一份 mp4（原流程 finally 删临时视频），
+            # 命中交付本站地址并可校验文件；拷贝失败退存 OSS 地址
+            try:
+                from app import _rc_store, get_full_url as _rc_full
+                _rc_video_url = video_url
+                if video_path and os.path.exists(video_path):
+                    import shutil as _shutil
+                    _rc_name = f"drawing_video_{uuid.uuid4().hex}.mp4"
+                    _rc_dir = os.path.join(
+                        os.path.dirname(os.path.abspath(__file__)),
+                        'static', 'results')
+                    os.makedirs(_rc_dir, exist_ok=True)
+                    _shutil.copyfile(
+                        video_path, safe_join(_rc_dir, _rc_name))
+                    _rc_video_url = _rc_full(f"/static/results/{_rc_name}")
+                _rc_store(_rc_cache_key, 'drawing_video', _rc_video_url,
+                          sketch_url=sketch_url,
+                          extra={'oss_video_url': video_url,
+                                 'style': str(style), 'mode': str(mode)})
+            except Exception as _rc_e:
+                print(f"RESULT_CACHE_V1 手绘视频入缓存失败 fail_open: {_rc_e}")
+
             resp_data = {
                 'success': True,
                 'video_url': video_url,
                 'cost': consume_result['hairs_consumed'],
                 'remaining_hairs': consume_result['remaining_total'],
-                'mode': mode
+                'mode': mode,
+                'cached': False,
+                'cache_hit': False
             }
             if new_sketch_url:
                 resp_data['sketch_url'] = new_sketch_url
@@ -4877,6 +5578,249 @@ def generate_drawing_video():
         import traceback
         traceback.print_exc()
         return jsonify({'success': False, 'error': '视频生成失败'}), 500
+
+
+
+# ============================================
+# 系统公告（ANNOUNCE_V1）
+# ============================================
+# 管理员发布（is_admin 白名单，非管理员统一404）；客户首页横幅+公告页
+# 可见，置顶优先、过期自动隐藏、已读关闭。未建表时客户接口返回空
+# 列表不报错，管理员发布返回明确提示需先执行建表DDL。
+
+def _announcement_visible_query():
+    from datetime import datetime as _dt
+    now = _dt.now()
+    return Announcement.query.filter(
+        Announcement.is_active.is_(True),
+        db.or_(Announcement.starts_at.is_(None), Announcement.starts_at <= now),
+        db.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+    ).order_by(Announcement.is_pinned.desc(), Announcement.created_at.desc())
+
+
+@api_bp.route('/announcements', methods=['GET'])
+@optional_login
+def list_announcements():
+    """ANNOUNCE_V1: 客户可见公告（游客也可看，已读状态仅登录用户）"""
+    try:
+        items = _announcement_visible_query().limit(20).all()
+    except Exception as e:
+        db.session.rollback()
+        print(f"ANNOUNCE_V1 list unavailable (table missing?): {e}", flush=True)
+        return jsonify({'success': True, 'announcements': [], 'unread_count': 0})
+    read_ids = set()
+    user = AuthService().get_current_user()
+    if user and items:
+        try:
+            read_ids = {r.announcement_id for r in AnnouncementRead.query.filter(
+                AnnouncementRead.user_id == user.id,
+                AnnouncementRead.announcement_id.in_([a.id for a in items])).all()}
+        except Exception:
+            db.session.rollback()
+    data = [a.to_dict(is_read=a.id in read_ids) for a in items]
+    return jsonify({'success': True, 'announcements': data,
+                    'unread_count': sum(1 for d in data if not d['is_read'])})
+
+
+@api_bp.route('/announcements/<int:announcement_id>/read', methods=['POST'])
+@login_required
+def mark_announcement_read(announcement_id):
+    """ANNOUNCE_V1: 标记公告已读（关闭横幅）"""
+    user = AuthService().get_current_user()
+    try:
+        exists = AnnouncementRead.query.filter_by(
+            user_id=user.id, announcement_id=announcement_id).first()
+        if not exists:
+            db.session.add(AnnouncementRead(user_id=user.id, announcement_id=announcement_id))
+            db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"ANNOUNCE_V1 read failed user_id={user.id} id={announcement_id}: {e}", flush=True)
+        return jsonify({'success': False, 'error': '操作失败'}), 500
+    return jsonify({'success': True})
+
+
+@api_bp.route('/admin/announcements', methods=['GET'])
+def admin_list_announcements():
+    """ANNOUNCE_V1: 管理员公告列表（含已下线/过期）"""
+    user, err = _check_admin_permission()
+    if err:
+        return err
+    try:
+        items = Announcement.query.order_by(
+            Announcement.is_pinned.desc(), Announcement.created_at.desc()).limit(50).all()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': '公告表未建，请先执行建表DDL', 'detail': str(e)}), 500
+    return jsonify({'success': True, 'announcements': [a.to_dict() for a in items]})
+
+
+@api_bp.route('/admin/announcements', methods=['POST'])
+def admin_create_announcement():
+    """ANNOUNCE_V1: 管理员发布公告"""
+    user, err = _check_admin_permission()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    title = (data.get('title') or '').strip()[:200]
+    content = (data.get('content') or '').strip()
+    if not title or not content:
+        return jsonify({'success': False, 'error': '标题和内容必填'}), 400
+    from datetime import datetime as _dt, timedelta as _td
+    expires_at = None
+    try:
+        days = int(data.get('expire_days') or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days > 0:
+        expires_at = _dt.now() + _td(days=days)
+    ann = Announcement(
+        title=title, content=content,
+        title_en=(data.get('title_en') or '').strip()[:200] or None,
+        content_en=(data.get('content_en') or '').strip() or None,
+        is_pinned=bool(data.get('is_pinned')), is_active=True,
+        expires_at=expires_at, created_by=user.id)
+    try:
+        db.session.add(ann)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"ANNOUNCE_V1 create failed admin_id={user.id}: {e}", flush=True)
+        return jsonify({'success': False, 'error': '发布失败，公告表可能未建，请先执行建表DDL'}), 500
+    print(f"ANNOUNCE_V1 created id={ann.id} admin_id={user.id} pinned={ann.is_pinned}", flush=True)
+    return jsonify({'success': True, 'announcement': ann.to_dict()})
+
+
+@api_bp.route('/admin/announcements/<int:announcement_id>', methods=['PUT', 'DELETE'])
+def admin_update_announcement(announcement_id):
+    """ANNOUNCE_V1: 管理员改置顶/下线公告（DELETE=下线不删数据）"""
+    user, err = _check_admin_permission()
+    if err:
+        return err
+    ann = Announcement.query.get(announcement_id)
+    if not ann:
+        return jsonify({'success': False, 'error': '公告不存在'}), 404
+    if request.method == 'DELETE':
+        ann.is_active = False
+    else:
+        data = request.get_json(silent=True) or {}
+        if 'is_pinned' in data:
+            ann.is_pinned = bool(data['is_pinned'])
+        if 'is_active' in data:
+            ann.is_active = bool(data['is_active'])
+        if data.get('title'):
+            ann.title = str(data['title']).strip()[:200]
+        if data.get('content'):
+            ann.content = str(data['content']).strip()
+    db.session.commit()
+    print(f"ANNOUNCE_V1 updated id={ann.id} admin_id={user.id} active={ann.is_active} pinned={ann.is_pinned}", flush=True)
+    return jsonify({'success': True, 'announcement': ann.to_dict()})
+
+
+# ============================================
+# SCAN_KB_V1 扫描分析（发型/脸型识别，免费不扣发丝）+ 朗读 TTS
+# ============================================
+
+def _scan_error_response(exc):
+    resp = jsonify({'success': False, 'error': exc.message,
+                    'message': exc.message, 'code': exc.code,
+                    'charged_hairs': 0})
+    retry_after = getattr(exc, 'retry_after', None)  # SEC_FILE_V3
+    if retry_after:
+        resp.headers['Retry-After'] = str(retry_after)
+    return resp, exc.status
+
+
+@api_bp.route('/scan/analyze', methods=['POST'])
+@login_required
+def scan_analyze():
+    """SCAN_KB_V1: POST /api/scan/analyze {type: hairstyle|face, image_url}
+    免费识别，不调用 consume_hairs。SEC_FILE_V3 限流（缓存命中不计数，
+    只数真调模型）：用户30/小时+60/24h、IP90/小时+180/24h；
+    模型不可用返回明确错误码、不扣费，免费口径不变。"""
+    user = g.current_user
+    data = request.get_json(silent=True) or {}
+    scan_type = str(data.get('type') or '').strip()
+    image_url = str(data.get('image_url') or '').strip()
+    try:
+        import scan_service
+    except Exception as e:
+        print(f"SCAN_KB_V1 import_failed error={type(e).__name__}: {e}", flush=True)
+        return jsonify({'success': False, 'code': 'SCAN_MODEL_UNAVAILABLE',
+                        'error': '识别服务暂未开通，本次未扣费。',
+                        'charged_hairs': 0}), 503
+
+    def _rate_check():
+        # SEC_FILE_V3 用户/IP 小时+24h滚动日限，原子判定全不白吃
+        allowed, retry_after = _sec_file_v3_rate_check_all((
+            (f"scan_user:{user.id}", 30, 3600),
+            (f"scan_ip:{get_client_ip()}", 90, 3600),
+            (f"scan_day_user:{user.id}", 60, 86400),
+            (f"scan_day_ip:{get_client_ip()}", 180, 86400),
+        ))
+        if not allowed:
+            print(f"SEC_FILE_V3 scan rate_limited user_id={user.id} "
+                  f"retry_after={retry_after}", flush=True)
+            err = scan_service.ScanError(
+                'SCAN_RATE_LIMITED',
+                f'识别太频繁了，请{retry_after}秒后再试，本次未扣费。', 429)
+            err.retry_after = retry_after
+            raise err
+
+    try:
+        result = scan_service.analyze_image(scan_type, image_url,
+                                            rate_check=_rate_check)
+    except scan_service.ScanError as e:
+        return _scan_error_response(e)
+    return jsonify({'success': True, 'data': result, **result})
+
+
+@api_bp.route('/scan/tts', methods=['POST'])
+@login_required
+def scan_tts():
+    """SCAN_KB_V1: POST /api/scan/tts {text, lang: zh|en}
+    点开才合成，文本哈希缓存；SEC_FILE_V3 限流（缓存命中不计数，
+    只数真合成）：用户60/小时+100/24h、IP180/小时+300/24h，
+    单次500字，免费不扣发丝。未开通返回503 TTS_UNAVAILABLE。"""
+    user = g.current_user
+    data = request.get_json(silent=True) or {}
+    text = str(data.get('text') or '')
+    lang = str(data.get('lang') or 'zh')
+    try:
+        import scan_service
+
+        def _tts_rate_check():
+            allowed, retry_after = _sec_file_v3_rate_check_all((
+                (f"scan_tts_user:{user.id}", 60, 3600),
+                (f"scan_tts_ip:{get_client_ip()}", 180, 3600),
+                (f"scan_tts_day_user:{user.id}", 100, 86400),
+                (f"scan_tts_day_ip:{get_client_ip()}", 300, 86400),
+            ))
+            if not allowed:
+                print(f"SEC_FILE_V3 tts rate_limited user_id={user.id} "
+                      f"retry_after={retry_after}", flush=True)
+                err = scan_service.ScanError(
+                    'TTS_RATE_LIMITED',
+                    f'朗读太频繁了，请{retry_after}秒后再试，本次未扣费。', 429)
+                err.retry_after = retry_after
+                raise err
+
+        result = scan_service.synthesize_tts(text, lang,
+                                             rate_check=_tts_rate_check)
+    except ImportError as e:
+        print(f"SCAN_KB_V1 tts_import_failed error={type(e).__name__}: {e}",
+              flush=True)
+        return jsonify({'success': False, 'code': 'TTS_UNAVAILABLE',
+                        'error': '朗读功能暂未开通。'}), 503
+    except scan_service.ScanError as e:
+        return _scan_error_response(e)
+    # 拼完整可播放 URL（与 app.get_full_url 同口径：信任反代协议头）
+    proto = request.headers.get('X-Forwarded-Proto') or request.scheme
+    audio_url = result['audio_path'] if str(result['audio_path']).startswith('http') else f"{proto}://{request.host}{result['audio_path']}"  # TTS_TIMEOUT_V1 远程音频直返
+    return jsonify({'success': True, 'audio_url': audio_url,
+                    'audio_path': result['audio_path'],
+                    'cached': result['cached'], 'format': result['format'],
+                    'charged_hairs': 0})
 
 
 # ============================================

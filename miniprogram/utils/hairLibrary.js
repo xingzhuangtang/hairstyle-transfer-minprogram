@@ -196,4 +196,39 @@ export const HAIR_LIBRARY = [
 {"name": "内层染", "aliases": "", "gender": "通用", "type": "染发工艺", "subcategory": "局部染", "note": "只染头发内层，外层盖住"},
 {"name": "发尾染", "aliases": "", "gender": "通用", "type": "染发工艺", "subcategory": "局部染", "note": "只处理发尾颜色"},
 ]
+// HAIR_COLOR_LIB_V2 色彩库：与发型库同构（id/name/aliases/category/subcategory/note），另带 hex 色值与 hot 热门标记
+export const HAIR_COLOR_LIBRARY = [
+  {"id": "color-natural-black", "name": "自然黑", "aliases": "黑色|黑发", "gender": "通用", "type": "发色", "category": "自然色", "subcategory": "经典自然", "note": "自然黑色，低调百搭", "hex": "#1B1B1B", "hot": true},
+  {"id": "color-soft-black", "name": "柔黑", "aliases": "黑茶黑", "gender": "通用", "type": "发色", "category": "自然色", "subcategory": "经典自然", "note": "柔和黑色，不死板", "hex": "#2A2A2E", "hot": false},
+  {"id": "color-black-tea", "name": "黑茶色", "aliases": "黑茶", "gender": "通用", "type": "发色", "category": "自然色", "subcategory": "经典自然", "note": "黑中带茶棕，室内低调阳光下显色", "hex": "#3A2E28", "hot": true},
+  {"id": "color-dark-brown", "name": "深棕色", "aliases": "深棕", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "深棕", "note": "深棕色，沉稳显白", "hex": "#3B2416", "hot": true},
+  {"id": "color-chocolate", "name": "巧克力棕", "aliases": "巧克力色", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "深棕", "note": "巧克力棕，温暖浓郁", "hex": "#4E2A1E", "hot": true},
+  {"id": "color-chestnut", "name": "栗棕色", "aliases": "栗子棕|栗色", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "暖棕", "note": "栗棕色，暖调显气色", "hex": "#6B3A22", "hot": true},
+  {"id": "color-linen-brown", "name": "亚麻棕", "aliases": "亚麻色", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "冷棕", "note": "亚麻棕，雾感冷调", "hex": "#8A6642", "hot": false},
+  {"id": "color-milk-tea", "name": "奶茶棕", "aliases": "奶茶色", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "浅棕", "note": "奶茶棕，柔和浅棕", "hex": "#A67B5B", "hot": true},
+  {"id": "color-caramel", "name": "焦糖棕", "aliases": "焦糖色", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "暖棕", "note": "焦糖棕，明亮暖调", "hex": "#B06A2C", "hot": false},
+  {"id": "color-honey-brown", "name": "蜂蜜棕", "aliases": "蜂蜜茶", "gender": "通用", "type": "发色", "category": "棕色系", "subcategory": "暖棕", "note": "蜂蜜棕，甜暖光泽", "hex": "#9C6B30", "hot": false},
+  {"id": "color-gold-brown", "name": "金棕色", "aliases": "金棕", "gender": "通用", "type": "发色", "category": "金色系", "subcategory": "金棕", "note": "金棕色，阳光感强", "hex": "#C08A3E", "hot": false},
+  {"id": "color-linen-gold", "name": "亚麻金", "aliases": "亚麻金色", "gender": "通用", "type": "发色", "category": "金色系", "subcategory": "浅金", "note": "亚麻金，雾感浅金", "hex": "#C9A86A", "hot": true},
+  {"id": "color-platinum", "name": "铂金色", "aliases": "铂金|白金", "gender": "通用", "type": "发色", "category": "金色系", "subcategory": "浅金", "note": "铂金色，浅亮高级", "hex": "#E3D5B8", "hot": false},
+  {"id": "color-sand-gold", "name": "沙金色", "aliases": "沙金", "gender": "通用", "type": "发色", "category": "金色系", "subcategory": "浅金", "note": "沙金色，沙滩阳光感", "hex": "#D9B380", "hot": false},
+  {"id": "color-wine-red", "name": "酒红色", "aliases": "酒红", "gender": "通用", "type": "发色", "category": "红色系", "subcategory": "深红", "note": "酒红色，浓郁显白", "hex": "#6E1423", "hot": true},
+  {"id": "color-cherry-red", "name": "樱桃红", "aliases": "樱桃色", "gender": "通用", "type": "发色", "category": "红色系", "subcategory": "亮红", "note": "樱桃红，鲜明亮红", "hex": "#A31621", "hot": false},
+  {"id": "color-dirty-orange", "name": "脏橘色", "aliases": "脏橘|橘棕", "gender": "通用", "type": "发色", "category": "红色系", "subcategory": "橘色", "note": "脏橘色，复古橘调", "hex": "#C65D21", "hot": false},
+  {"id": "color-copper", "name": "铜红色", "aliases": "铜红", "gender": "通用", "type": "发色", "category": "红色系", "subcategory": "橘红", "note": "铜红色，金属光泽感", "hex": "#B5522D", "hot": false},
+  {"id": "color-haze-blue", "name": "雾霾蓝", "aliases": "雾蓝", "gender": "通用", "type": "发色", "category": "蓝紫粉", "subcategory": "蓝色", "note": "雾霾蓝，灰蓝雾感", "hex": "#5B7A99", "hot": true},
+  {"id": "color-deep-sea-blue", "name": "深海蓝", "aliases": "深蓝", "gender": "通用", "type": "发色", "category": "蓝紫粉", "subcategory": "蓝色", "note": "深海蓝，深邃冷调", "hex": "#1D3557", "hot": false},
+  {"id": "color-taro-purple", "name": "香芋紫", "aliases": "香芋色", "gender": "通用", "type": "发色", "category": "蓝紫粉", "subcategory": "紫色", "note": "香芋紫，柔和浅紫", "hex": "#9B7EBD", "hot": false},
+  {"id": "color-grape-purple", "name": "葡萄紫", "aliases": "葡萄色", "gender": "通用", "type": "发色", "category": "蓝紫粉", "subcategory": "紫色", "note": "葡萄紫，浓郁紫调", "hex": "#5B2A86", "hot": false},
+  {"id": "color-cherry-pink", "name": "樱花粉", "aliases": "樱花色|粉色", "gender": "通用", "type": "发色", "category": "蓝紫粉", "subcategory": "粉色", "note": "樱花粉，柔嫩浅粉", "hex": "#F2A7C3", "hot": true},
+  {"id": "color-rose-pink", "name": "玫瑰粉", "aliases": "玫瑰色", "gender": "通用", "type": "发色", "category": "蓝紫粉", "subcategory": "粉色", "note": "玫瑰粉，偏红粉调", "hex": "#D96C85", "hot": false},
+  {"id": "color-haze-gray", "name": "雾灰色", "aliases": "雾灰", "gender": "通用", "type": "发色", "category": "灰青色系", "subcategory": "灰色", "note": "雾灰色，灰雾高级", "hex": "#8D9299", "hot": true},
+  {"id": "color-silver-gray", "name": "银灰色", "aliases": "银灰", "gender": "通用", "type": "发色", "category": "灰青色系", "subcategory": "灰色", "note": "银灰色，冷银光泽", "hex": "#C0C4CC", "hot": false},
+  {"id": "color-grandma-gray", "name": "奶奶灰", "aliases": "奶奶色", "gender": "通用", "type": "发色", "category": "灰青色系", "subcategory": "灰色", "note": "奶奶灰，浅灰白调", "hex": "#D8D8D8", "hot": false},
+  {"id": "color-muffled-green", "name": "闷青色", "aliases": "闷青", "gender": "通用", "type": "发色", "category": "灰青色系", "subcategory": "青色", "note": "闷青色，青灰低调", "hex": "#3F5A4C", "hot": false},
+  {"id": "color-olive-green", "name": "橄榄绿", "aliases": "橄榄色", "gender": "通用", "type": "发色", "category": "灰青色系", "subcategory": "绿色", "note": "橄榄绿，复古绿调", "hex": "#6B7C3F", "hot": false},
+  {"id": "color-mint-green", "name": "薄荷绿", "aliases": "薄荷色", "gender": "通用", "type": "发色", "category": "灰青色系", "subcategory": "绿色", "note": "薄荷绿，清新浅绿", "hex": "#8FC1A9", "hot": false},
+]
+// 兼容旧引用：HAIR_COLORS 由色彩库派生
+export const HAIR_COLORS = HAIR_COLOR_LIBRARY.map(c => ({ name: c.name, hex: c.hex }))
 export default HAIR_LIBRARY

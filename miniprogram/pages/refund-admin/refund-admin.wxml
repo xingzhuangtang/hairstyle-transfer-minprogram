@@ -129,6 +129,8 @@
         <view class="app-actions" wx:if="{{item.canReject}}" style="display:flex;gap:16rpx;padding:16rpx 0 4rpx;">
           <button wx:if="{{item.canDecide}}" size="mini" type="primary"
                   data-id="{{item.id}}" bindtap="onApproveRefund" style="flex:1;">同意退款</button>
+          <button wx:if="{{item.canManualComplete}}" size="mini" type="primary"
+                  data-id="{{item.id}}" bindtap="onManualComplete" style="flex:1;">人工退款已完成</button>
           <button size="mini" type="warn"
                   data-id="{{item.id}}" bindtap="onRejectRefund" style="flex:1;">拒绝</button>
         </view>

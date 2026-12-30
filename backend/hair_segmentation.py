@@ -9,6 +9,9 @@ import os
 import requests
 import numpy as np
 import cv2
+
+from secure_download import (  # SEC_FILE_V1
+    IMAGE_MAX_BYTES, SafeDownloadError, safe_download_to_file)
 from alibabacloud_imageseg20191230.client import Client as ImagesegClient
 from alibabacloud_tea_openapi import models as open_api_models
 from alibabacloud_imageseg20191230 import models as imageseg_models
@@ -147,22 +150,13 @@ class HairSegmentation:
                 print(f"   URL: {hair_url[:80]}...")
                 print(f"   保存到: {save_path}")
                 
-                # 下载图像 - 增加超时时间
-                response = requests.get(hair_url, timeout=120, stream=True)
-                response.raise_for_status()
-                
-                # 检查响应大小
-                if 'Content-Length' in response.headers:
-                    content_length = int(response.headers.get('Content-Length', 0))
-                    if content_length == 0:
-                        raise ValueError("服务器返回空内容")
-                    print(f"   预期大小: {content_length/1024:.1f}KB")
-                
-                # 保存到文件
-                with open(save_path, 'wb') as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
+                # SEC_FILE_V1 阿里云提取图白名单安全下载落盘（限大小/类型）
+                _written = safe_download_to_file(
+                    hair_url, save_path, max_bytes=IMAGE_MAX_BYTES,
+                    timeout=(10, 120), kind="image")
+                if _written == 0:
+                    raise ValueError("服务器返回空内容")
+                print(f"   预期大小: {_written/1024:.1f}KB")
                 
                 # 验证文件
                 if not os.path.exists(save_path):
@@ -172,18 +166,13 @@ class HairSegmentation:
                 if file_size < 1:  # 小于1KB的文件可能是错误的
                     raise ValueError(f"文件大小异常: {file_size:.1f}KB")
 
-                # 空白图像检测 - 防止阿里云 API 返回白板结果
-                image = cv2.imread(save_path, cv2.IMREAD_UNCHANGED)
-                if image is not None:
-                    if len(image.shape) == 3:
-                        gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY) if image.shape[2] == 4 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-                    else:
-                        gray = image
-                    mean_brightness = float(np.mean(gray))
-                    std_brightness = float(np.std(gray))
-                    non_white_ratio = float(np.sum(gray < 240)) / gray.size
-                    if (mean_brightness > 240 and std_brightness < 15) or non_white_ratio < 0.02 or std_brightness < 3.0:
-                        raise ValueError(f"图像为空白(亮度={mean_brightness:.1f}, 方差={std_brightness:.1f}, 非白比={non_white_ratio:.4f})")
+                # RESULT_GUARD_V1 空白/alpha 检测统一走 image_guard
+                # （补原逻辑解码失败 None 直接放行、透明图不查 alpha 覆盖率）
+                from image_guard import validate_image_result
+                _ok, _reason, _stats = validate_image_result(
+                    save_path, service_type="hair_segment", require_alpha=True)
+                if not _ok:
+                    raise ValueError(f"提取结果无效（{_reason}, {_stats}）")
 
                 print(f"✅ 头发图像下载成功")
                 print(f"   文件大小: {file_size:.1f}KB")
@@ -191,6 +180,9 @@ class HairSegmentation:
 
                 return True
             
+            except SafeDownloadError as e:
+                print(f"SEC_FILE_V1 下载被拦截: {e}")
+                return False  # 白名单拦截不重试
             except Exception as e:
                 print(f"❌ 下载失败 (尝试 {attempt + 1}/{max_retries}): {str(e)}")
                 

@@ -166,7 +166,15 @@
       </view>
 
       <!-- 关于我们 -->
-      <view class="menu-item" bindtap="goToAbout">
+            <!-- ANNOUNCE_V1 公告入口 -->
+      <view class="menu-item" bindtap="goToAnnouncement">
+        <view class="menu-left">
+          <image class="menu-icon" src="/images/icons/about.png"></image>
+          <text class="menu-text">{{tAnnouncementTitle}}</text>
+        </view>
+        <image class="arrow" src="/images/icons/arrow-right.png"></image>
+      </view>
+<view class="menu-item" bindtap="goToAbout">
         <view class="menu-left">
           <image class="menu-icon" src="/images/icons/about.png"></image>
           <text class="menu-text">{{tProfileAboutUs}}</text>
@@ -184,8 +192,8 @@
       </view>
     </view>
 
-    <!-- 管理员入口（仅开发者可见）；旧开发者模式/测试工具/开发者工具面板已删，清除数据并入实验面板 -->
-    <view wx:if="{{isDeveloper}}">
+    <!-- ADMIN_ISO_V1 管理员入口（认 is_admin，白名单判定、不受开发者开关控制；关开发者模式仍可见） -->
+    <view wx:if="{{isAdmin}}">
       <!-- 客户档案 -->
       <view class="menu-list" style="margin-bottom: 30rpx;">
         <view class="menu-item" bindtap="goToCustomerAdmin">
@@ -216,9 +224,40 @@
             <text class="menu-text">{{tProfileMonitor}}</text>
           </view>
           <image class="arrow" src="/images/icons/arrow-right.png"></image>
+</view>
+        <view class="menu-item" bindtap="goToAnnouncementAdmin">
+          <view class="menu-left">
+            <image class="menu-icon" src="/images/icons/admin.png"></image>
+            <text class="menu-text">{{tAnnouncementAdmin}}</text>
+          </view>
+          <image class="arrow" src="/images/icons/arrow-right.png"></image>
         </view>
       </view>
 
+    </view>
+
+    <!-- DEV_BALANCE_V1 开发者双卡槽自由充值（仅开发者开关+白名单；实验账号用实验面板，不重复显示） -->
+    <view wx:if="{{isDeveloper && !isExperiment}}" class="experiment-section">
+      <view class="experiment-title">开发者充值（测试）</view>
+      <view class="experiment-state">当前剪刀 {{userInfo.scissor_hairs || 0}}发丝 / 梳子 {{userInfo.comb_hairs || 0}}发丝 / 总余额 {{totalHairs}}发丝</view>
+      <view class="experiment-label">分别填剪刀 / 梳子发丝（0-1000000）</view>
+      <view class="experiment-custom-row">
+        <input class="experiment-custom-input" type="number" placeholder="剪刀发丝" value="{{developerScissor}}" bindinput="onDeveloperScissorInput" maxlength="7" />
+        <input class="experiment-custom-input" type="number" placeholder="梳子发丝" value="{{developerComb}}" bindinput="onDeveloperCombInput" maxlength="7" />
+      </view>
+      <view class="experiment-btn-row" style="margin-top: 16rpx;">
+        <button class="experiment-btn" data-mode="add" bindtap="onDeveloperBalance" loading="{{developerLoading}}">充值增加</button>
+        <button class="experiment-btn" data-mode="set" bindtap="onDeveloperBalance" loading="{{developerLoading}}">设置为输入值</button>
+      </view>
+      <!-- DEV_MEMBER_V1 开发者会员身份切换（只改自身，可一键恢复原状态） -->
+      <view class="experiment-label" style="margin-top: 24rpx;">会员身份切换（测试）</view>
+      <view class="experiment-state">当前：{{memberLevelName}}{{userInfo.member_expire_at ? ' / 到期 ' + userInfo.member_expire_at : ''}}</view>
+      <view class="experiment-btn-row">
+        <button class="experiment-btn" data-identity="member" bindtap="onDeveloperMemberIdentity" loading="{{developerLoading}}">会员</button>
+        <button class="experiment-btn" data-identity="normal" bindtap="onDeveloperMemberIdentity" loading="{{developerLoading}}">普通</button>
+        <button class="experiment-btn" data-identity="expired_member" bindtap="onDeveloperMemberIdentity" loading="{{developerLoading}}">过期会员</button>
+      </view>
+      <button class="experiment-restore-btn" data-identity="restore" bindtap="onDeveloperMemberIdentity" loading="{{developerLoading}}">一键恢复原会员状态</button>
     </view>
 
     <!-- EXPERIMENT_V1 实验面板（仅实验账号+开关开时后端下发 is_experiment） -->
@@ -250,6 +289,8 @@
         <button class="experiment-btn" data-identity="expired_member" bindtap="onExperimentIdentity" loading="{{experimentLoading}}">过期会员</button>
       </view>
       <button class="experiment-restore-btn" bindtap="onExperimentRestore" loading="{{experimentLoading}}">一键恢复实验前状态</button>
+      <!-- PHONE_UNIQUE_V1 实验账号解绑自己手机号（普通客户无此入口，后端亦403） -->
+      <button class="experiment-restore-btn" style="margin-bottom: 24rpx;" bindtap="onExperimentUnbindPhone" loading="{{experimentLoading}}">解绑手机号（实验账号）</button>
       <button class="reset-test-btn" bindtap="onResetForTest" loading="{{resetLoading}}">{{tProfileClearData}}</button>
     </view>
 
@@ -258,8 +299,8 @@
       <text>{{tCommonLogout}}</text>
     </view>
 
-    <!-- DEACTIVATE_FIX_V1 注销账号（低调小字；开发者/实验账号不显示） -->
-    <view wx:if="{{!isDeveloper && !isExperiment}}" class="deactivate-btn" bindtap="handleDeactivate">
+    <!-- DEACTIVATE_FIX_V1 注销账号（低调小字；ADMIN_ISO_V1 管理员/开发者/实验账号不显示） -->
+    <view wx:if="{{!isAdmin && !isDeveloper && !isExperiment}}" class="deactivate-btn" bindtap="handleDeactivate">
       <text>{{tProfileDeactivateAccount}}</text>
     </view>
   </block>

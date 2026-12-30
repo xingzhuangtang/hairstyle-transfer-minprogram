@@ -1,0 +1,121 @@
+/* components/drama-picker/drama-picker.wxss DRAMA_LIBRARY_V1 橙色配色，窄屏标签完整换行不截断 */
+.drama-picker {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 20rpx;
+  padding: 24rpx;
+  background: #fff7f0;
+  border: 2rpx solid #ffd9bd;
+  border-radius: 24rpx;
+}
+.drama-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8rpx 16rpx;
+  margin-bottom: 18rpx;
+}
+.drama-picker-title {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #333;
+}
+.drama-picker-count {
+  font-size: 24rpx;
+  color: #ff7a18;
+}
+.drama-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  padding: 0 20rpx;
+  background: #fff;
+  border: 2rpx solid #ffb37a;
+  border-radius: 40rpx;
+}
+.drama-picker-input {
+  flex: 1;
+  min-width: 0;
+  height: 76rpx;
+  font-size: 28rpx;
+  color: #333;
+}
+.drama-picker-placeholder {
+  color: #bbb;
+  font-size: 26rpx;
+}
+.drama-picker-clear {
+  flex-shrink: 0;
+  padding: 10rpx 6rpx;
+  font-size: 26rpx;
+  color: #ff7a18;
+}
+.drama-picker-actions {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 18rpx;
+}
+.drama-picker-btn {
+  flex: 1;
+  min-width: 0;
+  height: 76rpx;
+  line-height: 76rpx;
+  padding: 0 10rpx;
+  font-size: 28rpx;
+  border-radius: 38rpx;
+  white-space: nowrap;
+}
+.drama-picker-btn::after {
+  border: none;
+}
+.drama-picker-btn-draw {
+  color: #fff;
+  background: linear-gradient(135deg, #ff7a18, #ff9a3d);
+}
+.drama-picker-btn-default {
+  color: #ff7a18;
+  background: #fff;
+  border: 2rpx solid #ff7a18;
+}
+.drama-picker-btn-default.active {
+  color: #fff;
+  background: #ff7a18;
+}
+.drama-picker-mode {
+  margin-top: 16rpx;
+  font-size: 24rpx;
+  color: #999;
+}
+.drama-picker-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14rpx;
+  margin-top: 16rpx;
+}
+.drama-picker-item {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 14rpx 24rpx;
+  font-size: 28rpx;
+  line-height: 1.35;
+  color: #666;
+  background: #fff;
+  border: 2rpx solid #ffd9bd;
+  border-radius: 34rpx;
+  word-break: break-all;
+}
+.drama-picker-item.active {
+  color: #fff;
+  background: #ff7a18;
+  border-color: #ff7a18;
+  font-weight: 600;
+}
+.drama-picker-empty {
+  margin-top: 16rpx;
+  padding: 24rpx 10rpx;
+  font-size: 26rpx;
+  line-height: 1.5;
+  color: #999;
+  text-align: center;
+}

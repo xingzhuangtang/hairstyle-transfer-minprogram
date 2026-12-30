@@ -12,6 +12,9 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
+from secure_download import (  # SEC_FILE_V1
+    IMAGE_MAX_BYTES, SafeDownloadError, safe_download)
+
 # 阿里云SDK导入
 from alibabacloud_facebody20191230.client import Client as FaceBodyClient
 from alibabacloud_facebody20191230 import models as facebody_models
@@ -229,8 +232,9 @@ class AliyunHairTransferFixed:
             try:
                 print(f"   尝试 {attempt + 1}/{max_retries}...")
                 
-                # 下载图像 - 连接超时5s，读取超时30s，流式下载
-                response = requests.get(url, timeout=(5, 30), stream=True)
+                # SEC_FILE_V1 阿里云结果图白名单安全下载（限大小/类型）
+                response = safe_download(url, max_bytes=IMAGE_MAX_BYTES,
+                                         timeout=(5, 30), kind="image")
                 response.raise_for_status()
                 
                 # 检查响应大小
@@ -256,16 +260,12 @@ class AliyunHairTransferFixed:
                     raise Exception(f"图像格式异常，shape: {image.shape}")
 
 
-                # 空白图像三重检测 - 防止阿里云 API 返回白板结果
-                if len(image.shape) == 3:
-                    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.shape[2] >= 3 else image[:, :, 0]
-                else:
-                    gray = image
-                mean_brightness = float(np.mean(gray))
-                std_brightness = float(np.std(gray))
-                non_white_ratio = float(np.sum(gray < 240)) / gray.size
-                if (mean_brightness > 240 and std_brightness < 15) or non_white_ratio < 0.02 or std_brightness < 3.0:
-                    raise Exception(f"图像为空白（亮度={mean_brightness:.1f}, 方差={std_brightness:.1f}, 非白比={non_white_ratio:.4f}）")
+                # RESULT_GUARD_V1 空白检测统一走 image_guard（alpha 感知、
+                # 保守硬拦口径；原内联阈值非白比单项即拦，易误杀稀疏素描）
+                from image_guard import is_blank_image
+                _blank, _reason, _stats = is_blank_image(image)
+                if _blank:
+                    raise Exception(f"图像为空白（{_reason}, {_stats}）")
 
                 print(f"   图像尺寸: {w}x{h}, 通道数: {len(image.shape)}")
 
@@ -289,6 +289,8 @@ class AliyunHairTransferFixed:
 
                 return image
             
+            except SafeDownloadError:
+                raise  # SEC_FILE_V1 白名单拦截不重试
             except Exception as e:
                 print(f"❌ 下载失败 (尝试 {attempt + 1}/{max_retries}): {str(e)}")
                 

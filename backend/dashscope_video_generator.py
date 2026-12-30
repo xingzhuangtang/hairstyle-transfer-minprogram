@@ -10,6 +10,8 @@ import time
 import requests
 import logging
 
+from secure_download import VIDEO_MAX_BYTES, safe_download_to_file  # SEC_FILE_V1
+
 logger = logging.getLogger(__name__)
 
 
@@ -139,11 +141,9 @@ class DashScopeVideoGenerator:
             save_path = tempfile.mktemp(suffix='.mp4', prefix='dashscope_video_')
 
         logger.info(f'下载视频: {url[:80]}...')
-        response = requests.get(url, timeout=300)
-        response.raise_for_status()
-
-        with open(save_path, 'wb') as f:
-            f.write(response.content)
+        # SEC_FILE_V1 百炼视频白名单安全下载落盘（限大小/类型）
+        safe_download_to_file(url, save_path, max_bytes=VIDEO_MAX_BYTES,
+                              timeout=(10, 300), kind="video")
 
         logger.info(f'视频下载完成: {save_path} ({os.path.getsize(save_path) / 1024:.0f}KB)')
         return save_path

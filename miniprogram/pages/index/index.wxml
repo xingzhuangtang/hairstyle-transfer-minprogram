@@ -1,5 +1,11 @@
 <!--pages/index/index.wxml-->
 <view class="index-container">
+  <!-- ANNOUNCE_V1 公告横幅 -->
+  <view wx:if="{{announcement}}" class="ann-banner">
+    <text class="ann-banner-tag">{{tAnnouncementTitle}}</text>
+    <text class="ann-banner-text" bindtap="goToAnnouncement">{{announcement.displayTitle}}</text>
+    <text class="ann-banner-close" catchtap="closeAnnouncement">✕</text>
+  </view>
   <!-- 余额显示区域 -->
   <view class="balance-section" wx:if="{{isLoggedIn}}">
     <view class="balance-item">
@@ -64,26 +70,30 @@
     <!-- 发型参考图 -->
     <view class="upload-item">
       <text class="upload-label">{{tIndexHairstyleRef}}</text>
-      <view class="upload-box" bindtap="chooseHairstyleImage">
-        <image wx:if="{{hairstyleUrl}}" class="preview-image" src="{{hairstyleUrl}}" mode="widthFix" show-menu-by-longpress lazy-load binderror="imageError" bindload="imageLoad"></image>
-        <view wx:else class="upload-placeholder">
+      <!-- SCAN_ANALYSIS_V1 发型参考图：红色光波扫描 + 发型描述 -->
+      <scan-analysis wx:if="{{hairstyleUrl}}" src="{{hairstyleUrl}}" image-url="{{hairstyleHttpUrl}}" type="hairstyle"
+        auto-analyze="{{scanHairAuto}}"
+        bind:tapimage="chooseHairstyleImage" bind:delete="deleteHairstyleImage"></scan-analysis>
+      <view wx:else class="upload-box" bindtap="chooseHairstyleImage">
+        <view class="upload-placeholder">
           <image class="upload-icon" src="/images/icons/upload.png"></image>
           <text class="upload-text">{{tIndexClickUpload}}</text>
         </view>
-        <image wx:if="{{hairstyleUrl}}" class="delete-icon" src="/images/icons/close.png" catchtap="deleteHairstyleImage"></image>
       </view>
     </view>
 
     <!-- 客户照片 -->
     <view class="upload-item">
       <text class="upload-label">{{tIndexCustomerPhoto}}</text>
-      <view class="upload-box" bindtap="chooseCustomerImage">
-        <image wx:if="{{customerUrl}}" class="preview-image" src="{{customerUrl}}" mode="widthFix" show-menu-by-longpress lazy-load binderror="imageError" bindload="imageLoad"></image>
-        <view wx:else class="upload-placeholder">
+      <!-- SCAN_ANALYSIS_V1 客户照片：蓝色光波扫描 + 脸型描述 -->
+      <scan-analysis wx:if="{{customerUrl}}" src="{{customerUrl}}" image-url="{{customerHttpUrl}}" type="face"
+        auto-analyze="{{scanFaceAuto}}"
+        bind:tapimage="chooseCustomerImage" bind:delete="deleteCustomerImage"></scan-analysis>
+      <view wx:else class="upload-box" bindtap="chooseCustomerImage">
+        <view class="upload-placeholder">
           <image class="upload-icon" src="/images/icons/upload.png"></image>
           <text class="upload-text">{{tIndexClickUpload}}</text>
         </view>
-        <image wx:if="{{customerUrl}}" class="delete-icon" src="/images/icons/close.png" catchtap="deleteCustomerImage"></image>
       </view>
     </view>
   </view>
@@ -125,8 +135,8 @@
           max="100"
           value="{{fusionDegree}}"
           bindchange="onFusionDegreeChange"
-          activeColor="#667eea"
-          backgroundColor="#e0e0e0"
+          activeColor="#f97316"
+          backgroundColor="#fed7aa"
           block-size="20" />
         <text class="slider-value">{{fusionDegree}}%</text>
       </view>
@@ -140,7 +150,7 @@
         checked="{{enableSketch}}"
         bindchange="onSketchChange"
         disabled="{{modeIndex === 1}}"
-        color="#667eea" />
+        color="#f97316" />
     </view>
 
     <!-- 素描风格（素描开启时显示） -->
@@ -163,7 +173,7 @@
     <view class="step-result" wx:if="{{modeIndex === 1}}">
       <text class="step-label" wx:if="{{!hasResult}}">{{tIndexPrepareFirst}}</text>
       <text class="step-label" wx:if="{{hasResult}}">{{tIndexStep1Done}}</text>
-      <image wx:if="{{hasResult}}" class="step-image" src="{{resultUrl}}" mode="widthFix" show-menu-by-longpress bindtap="enlargeImage" data-src="{{resultUrl}}"></image>
+      <image wx:if="{{hasResult}}" class="step-image" src="{{resultUrl}}" mode="aspectFit" show-menu-by-longpress bindtap="enlargeImage" data-src="{{resultUrl}}"></image>
     </view>
 
     <view class="cost-info">

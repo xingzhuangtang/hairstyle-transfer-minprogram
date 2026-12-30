@@ -1,5 +1,8 @@
 /**
  * 发型迁移相关API
+ * REGEN_FORCE_V1 再次生成绕过缓存：extractHair / transferHair / addSketch /
+ * generateAIHairstyle 的 data 均透传 force_regenerate（普通生成=false 走缓存，
+ * 再次生成=true 绕过缓存），本层不改写该字段。
  */
 import { post, get, put, del } from '../utils/request.js'
 
@@ -122,6 +125,32 @@ export function hideDefaultHairstyle(name) {
 }
 
 /**
+ * HAIR_EVOLVE_V2 保存/分享/再次生成正反馈：候选参考图加权（失败静默）
+ */
+export function sendReferenceFeedback(data) {
+    return post('/api/ai-hairstyle/reference-feedback', data)
+}
+
+/**
+ * HAIR_PREF_V1 发型库自定义偏好：置顶+自定义图标
+ * hairstyle_id 形如 lib:<发型名>
+ */
+export function getHairstylePreferences() {
+    return get('/api/ai-hairstyle/preferences')
+}
+
+export function updateHairstylePreferences(pinned) {
+    return put('/api/ai-hairstyle/preferences', { pinned })
+}
+
+export function setHairstylePreferenceIcon(hairstyleId, customIconUrl) {
+    return post('/api/ai-hairstyle/preferences/icon', {
+        hairstyle_id: hairstyleId,
+        custom_icon_url: customIconUrl || ''
+    })
+}
+
+/**
  * 获取短剧视频历史记录
  */
 export function getDramaHistory(page = 1, pageSize = 20) {
@@ -145,11 +174,15 @@ export default {
     getLatestSketch,
     generateDrawingVideo,
     generateAIHairstyle,
+    sendReferenceFeedback,
     getHairstyleSuggestions,
     addHairstyleSuggestion,
     updateHairstyleSuggestion,
     deleteHairstyleSuggestion,
     hideDefaultHairstyle,
+    getHairstylePreferences,
+    updateHairstylePreferences,
+    setHairstylePreferenceIcon,
     getDramaHistory,
     deleteDramaHistory
 }

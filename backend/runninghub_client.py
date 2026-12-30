@@ -8,6 +8,8 @@ import os
 import time
 import requests
 
+from secure_download import IMAGE_MAX_BYTES, safe_download_to_file  # SEC_FILE_V1
+
 
 class RHClient:
     """RunningHub API 客户端封装"""
@@ -22,29 +24,41 @@ class RHClient:
     NODE_PROMPT = "411"        # 补充提示词 (STRING)
 
     def __init__(self, api_key=None):
-        self.api_key = api_key or os.getenv("RUNNINGHUB_API_KEY")
+        self.api_key = (api_key or os.getenv("RUNNINGHUB_API_KEY") or "").strip().strip(chr(34)).strip(chr(39)).strip()  # GEN_FIX_V1 清洗引号空格
         if not self.api_key:
             raise ValueError("未找到 RUNNINGHUB_API_KEY")
 
         print(f"✅ 初始化 RunningHub 客户端")
-        print(f"   API Key: {self.api_key[:10]}...")
+        print("GEN_FIX_V1 runninghub key loaded len=%d" % len(self.api_key))
 
     def upload_image(self, image_path):
-        """上传图片到 RunningHub"""
+        """上传图片到 RunningHub。GEN_FIX_V1: 超时/5xx重试3次，Key无效明确报错。"""
         print(f"\n📤 上传图片：{image_path}")
-        with open(image_path, "rb") as f:
-            resp = requests.post(
-                "https://www.runninghub.cn/openapi/v2/media/upload/binary",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                files={"file": f},
-                timeout=60,
-            )
-        data = resp.json()
-        if data.get("code") != 0:
-            raise Exception(f"图片上传失败：{data}")
-        url = data.get("data", {}).get("download_url")
-        print(f"   ✅ 上传成功：{url[:80]}...")
-        return url
+        last=None
+        for attempt in range(1,4):
+            try:
+                with open(image_path, "rb") as f:
+                    resp = requests.post(
+                        "https://www.runninghub.cn/openapi/v2/media/upload/binary",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        files={"file": f},
+                        timeout=(10,60),
+                    )
+                data = resp.json()
+                if data.get("code") != 0:
+                    msg=str(data.get("msg") or data)
+                    if "API Key" in msg or "api key" in msg.lower():
+                        raise Exception("RUNNINGHUB_KEY_INVALID: RunningHub API Key不存在或已失效，请检查 backend/.env 的 RUNNINGHUB_API_KEY 是否为最新Key（不要带引号），本次未扣费")
+                    raise Exception(f"图片上传失败：{data}")
+                url = data.get("data", {}).get("download_url")
+                print(f"   ✅ 上传成功 attempt={attempt}")
+                return url
+            except Exception as e:
+                last=e
+                if "RUNNINGHUB_KEY_INVALID" in str(e): raise
+                print(f"GEN_FIX_V1 upload retry attempt={attempt} error={type(e).__name__}")
+                if attempt<3: time.sleep(2*attempt)
+        raise Exception(f"图片上传失败（重试3次）：{last}")
 
     def generate_hairstyle(self, portrait_url, hairstyle_url, long_hair=False, prompt=""):
         """
@@ -123,12 +137,10 @@ class RHClient:
     def download_result(self, image_url, save_path):
         """下载结果图片"""
         print(f"\n📥 下载结果：{image_url[:80]}...")
-        response = requests.get(image_url, timeout=60)
-        response.raise_for_status()
-        
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        with open(save_path, "wb") as f:
-            f.write(response.content)
+        # SEC_FILE_V1 RunningHub 结果图白名单安全下载落盘
+        safe_download_to_file(image_url, save_path,
+                              max_bytes=IMAGE_MAX_BYTES,
+                              timeout=(10, 60), kind="image")
         
         print(f"   ✅ 下载成功：{save_path}")
         return save_path

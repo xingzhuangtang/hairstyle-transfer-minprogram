@@ -56,10 +56,9 @@ Page({
     tLoginFail: '登录失败',
     tLoginBindSuccess: '绑定成功',
     tLoginBindFail: '绑定失败',
-    tLoginMergeTip: '账号合并提示',
-    tLoginMergeContent: '该手机号已绑定其他账号，是否合并到该账号？',
-    tLoginMergeSuccess: '合并成功',
-    tLoginMergeFail: '合并失败',
+    tLoginPhoneAlreadyBoundTitle: '手机号已被占用',
+    tLoginPhoneAlreadyBoundContent: '该手机号已绑定其他账号，一个手机号只能绑定一个账号。请退出当前账号，使用原微信登录该账号，或换一个手机号绑定。',
+    tCommonConfirm: '确认',
     tLoginCodeSent: '验证码已发送',
     tLoginSendFail: '发送失败',
     tLoginSkipGuest: '跳过，以游客身份体验',
@@ -124,10 +123,8 @@ Page({
       tLoginFail: t('login.loginFail'),
       tLoginBindSuccess: t('login.bindSuccess'),
       tLoginBindFail: t('login.bindFail'),
-      tLoginMergeTip: t('login.mergeTip'),
-      tLoginMergeContent: t('login.mergeContent'),
-      tLoginMergeSuccess: t('login.mergeSuccess'),
-      tLoginMergeFail: t('login.mergeFail'),
+      tLoginPhoneAlreadyBoundTitle: t('login.phoneAlreadyBoundTitle'),
+      tLoginPhoneAlreadyBoundContent: t('login.phoneAlreadyBoundContent'),
       tLoginCodeSent: t('common.verifyCodeSent'),
       tLoginSendFail: t('common.sendFail'),
       tLoginSkipGuest: t('login.skipGuest'),
@@ -140,7 +137,7 @@ Page({
       tLoginLoading: t('common.loading'),
       tLoginNetworkError: t('common.networkError'),
       tCommonCancel: t('common.cancel'),
-      tCommonMerge: t('common.merge')
+      tCommonConfirm: t('common.confirm')
     })
   },
 
@@ -619,7 +616,7 @@ Page({
           icon: 'success'
         })
 
-        // 更新 token 和用户信息（可能合并到了已有账号）
+        // 更新 token 和用户信息
         setToken(res.token)
         setUserInfo(res.user)
 
@@ -637,48 +634,31 @@ Page({
         setTimeout(() => {
           redirectAfterLogin()
         }, 1500)
+      } else if (res.code === 'PHONE_ALREADY_BOUND' || res.code === 'MERGE_CONFIRM_REQUIRED' ||
+          (res.error && (res.error.includes('已被绑定') || res.error.includes('已绑定其他账号')))) {
+        // PHONE_ONE_ACCOUNT_V1: 一个手机号一个账号，占用直接拒绝，不提供合并入口
+        wx.showModal({
+          title: this.data.tLoginPhoneAlreadyBoundTitle,
+          content: this.data.tLoginPhoneAlreadyBoundContent,
+          confirmText: this.data.tCommonConfirm,
+          showCancel: false
+        })
       } else {
-        // 如果是手机号已被其他用户绑定，询问是否合并
-        if (res.error && res.error.includes('已被绑定')) {
-          wx.showModal({
-            title: this.data.tLoginMergeTip,
-            content: this.data.tLoginMergeContent,
-            confirmText: this.data.tCommonMerge,
-            cancelText: this.data.tCommonCancel,
-            success: async (modalRes) => {
-              if (modalRes.confirm) {
-                // 调用合并接口
-                const mergeRes = await post('/api/auth/merge-account', {
-                  phone: phone,
-                  code: code
-                })
-                if (mergeRes.success) {
-                  wx.showToast({
-                    title: mergeRes.register_bonus > 0
-                      ? `注册赠送${mergeRes.register_bonus}发丝已到账`
-                      : this.data.tLoginMergeSuccess,
-                    icon: 'success'
-                  })
-                  setToken(mergeRes.token)
-                  setUserInfo(mergeRes.user)
-                  const app = getApp()
-                  app.globalData.token = mergeRes.token
-                  app.globalData.userInfo = mergeRes.user
-                  app.globalData.isPremium = mergeRes.user.member_level === 'vip'
-                  this.setData({ showBindPhoneModal: false, pendingToken: '', pendingUserInfo: null })
-                  setTimeout(() => redirectAfterLogin(), 1500)
-                } else {
-                  wx.showToast({ title: mergeRes.error || this.data.tLoginMergeFail, icon: 'none' })
-                }
-              }
-            }
-          })
-        } else {
-          wx.showToast({ title: res.error || this.data.tLoginBindFail, icon: 'none' })
-        }
+        wx.showToast({ title: res.error || this.data.tLoginBindFail, icon: 'none' })
       }
     } catch (e) {
       console.error('绑定手机号失败:', e)
+      // PHONE_ONE_ACCOUNT_V1: 字符串错误码在 e.data.code（e.code 是数字状态码），占用直接拒绝
+      const errCode = (e && e.data && e.data.code) || (e && typeof e.code === 'string' ? e.code : null)
+      if (errCode === 'PHONE_ALREADY_BOUND' || errCode === 'MERGE_CONFIRM_REQUIRED') {
+        wx.showModal({
+          title: this.data.tLoginPhoneAlreadyBoundTitle,
+          content: this.data.tLoginPhoneAlreadyBoundContent,
+          confirmText: this.data.tCommonConfirm,
+          showCancel: false
+        })
+        return
+      }
       const errMsg = (typeof e === 'object') ? (e.error || e.message || this.data.tLoginBindFail) : e
       wx.showToast({ title: errMsg, icon: 'none' })
     } finally {

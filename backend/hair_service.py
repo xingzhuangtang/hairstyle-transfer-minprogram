@@ -330,15 +330,8 @@ class HairService:
             # ===== commit 已成立，以下失败都不回滚扣费 =====
             remaining_scissor, remaining_comb = self._remaining_balances(user_id)
 
-            # 推广佣金检查（仅素描/组合触发，commit 后调用一次）
-            if any(c['service_type'] in ('sketch', 'combined') for c in pending):
-                try:
-                    from referral_service import ReferralService
-                    ReferralService().check_and_grant_commission(user_id)
-                except Exception as referral_error:
-                    db.session.rollback()
-                    print(f"CHARGE_ATOMIC_V1 推广佣金检查失败（扣费已成立不回滚）: "
-                          f"user_id={user_id}, error={referral_error}")
+            # PROMO_V3: 旧素描佣金已下线，生成消费不再触发佣金；
+            # 新佣金只在朋友实付充值/会员时按5%发放（payment_service）。
 
             total_consumed = required_hairs + sum(
                 r.hairs_consumed for r in existing_records)

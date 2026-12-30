@@ -12,7 +12,7 @@ const path = require('path')
   console.log('📋 上传配置:')
   console.log('   AppID: wxfd9b1af6c0b5908e')
   console.log('   项目路径:', path.join(__dirname))
-  console.log('   私钥文件:', path.join(__dirname, 'private.key'))
+  console.log('   私钥文件:', path.join(__dirname, '..', '..', '.miniprogram-keys', 'miniprogram-private.key'))
   console.log('')
 
   try {
@@ -21,7 +21,7 @@ const path = require('path')
       appid: 'wxfd9b1af6c0b5908e',
       type: 'miniProgram',
       projectPath: __dirname,
-      privateKeyPath: path.join(__dirname, 'private.key'),
+      privateKeyPath: path.join(__dirname, '..', '..', '.miniprogram-keys', 'miniprogram-private.key'),
       ignores: ['node_modules/**/*', '.claude/**/*', '.worktrees/**/*', '*.tmp'],
     })
 

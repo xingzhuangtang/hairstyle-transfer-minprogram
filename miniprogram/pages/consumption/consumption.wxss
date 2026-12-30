@@ -24,7 +24,7 @@
 }
 
 .tab-item.active {
-  color: #667eea;
+  color: #f97316;
   font-weight: bold;
 }
 
@@ -36,7 +36,7 @@
   transform: translateX(-50%);
   width: 60rpx;
   height: 6rpx;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   border-radius: 3rpx;
 }
 
@@ -49,7 +49,7 @@
   display: flex;
   align-items: center;
   justify-content: space-around;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   margin: 20rpx;
   padding: 40rpx 30rpx;
   border-radius: 20rpx;
@@ -109,7 +109,7 @@
 .filter-item.active,
 .filter-tag.active {
   color: #ffffff;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
 }
 
 /* 记录列表 */
@@ -146,7 +146,7 @@
 }
 
 .record-icon.hair_segment {
-  background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%);
+  background: linear-gradient(135deg, #ffedd5 0%, #fed7aa 100%);
 }
 
 .record-icon.face_merge {
@@ -158,7 +158,7 @@
 }
 
 .record-icon.combined {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
 }
 
 .icon-text {

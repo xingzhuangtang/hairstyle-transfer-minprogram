@@ -106,7 +106,7 @@ class WeChatPayClient:
             print(f"\n📱 创建微信支付订单...")
             print(f"   订单号: {order_no}")
             print(f"   金额: {amount} 元 ({total_fee} 分)")
-            print(f"   OpenID: {openid}")
+            print("ENTRY_FIX_V1 wechat_pay openid_present=True")
 
             # 调用统一下单API
             # SDK返回: (response_dict, status_code)
@@ -208,96 +208,77 @@ class WeChatPayClient:
             print(f"⚠️  生成支付参数失败: {e}")
             return {}
 
+    def _callback_resource(self, request_data):
+        """MONEY_FIX_V2: 用原始 body + 签名头走 SDK 验签解密。
+
+        request_data 必须是 Flask request 对象；只传 JSON dict 拿不到
+        Wechatpay-* 签名头，验签必然失败（旧 bug）。
+        兼容 SDK 两种返回：(code,message,data) 元组与直接返回 dict，
+        resource 可能是已解密 dict，也可能是待解密的 ciphertext 包。
+        返回 (resource_dict, error_str)。
+        """
+        import json as _json
+        if not hasattr(request_data, 'headers') or not hasattr(request_data, 'get_data'):
+            return None, '回调验签需要原始请求（签名头+body），拒绝处理'
+        body = request_data.get_data()
+        if not body:
+            return None, '回调 body 为空'
+        result = self.client.callback(headers=request_data.headers, body=body)
+        data = None
+        if isinstance(result, tuple):
+            if len(result) == 3:
+                code, message, data = result
+                if code != 200 or not data:
+                    return None, message or '签名验证失败'
+            elif len(result) == 2:
+                code, data = result
+                if code != 200 or not data:
+                    return None, '签名验证失败'
+            else:
+                return None, '签名验证失败'
+        elif isinstance(result, dict):
+            data = result
+        if not isinstance(data, dict) or not data:
+            return None, '签名验证失败'
+        if isinstance(data, str):
+            data = _json.loads(data)
+        resource = data.get('resource') if isinstance(data.get('resource'), dict) else data
+        if resource.get('ciphertext'):
+            decrypted = self.client.decrypt(
+                ciphertext=resource.get('ciphertext', ''),
+                nonce=resource.get('nonce', ''),
+                associated_data=resource.get('associated_data', ''))
+            resource = _json.loads(decrypted) if isinstance(decrypted, str) else decrypted
+        if not isinstance(resource, dict) or not resource:
+            return None, '回调解密结果为空'
+        # 商户/应用身份核对（字段存在时必须一致）
+        if resource.get('appid') and self.appid and resource['appid'] != self.appid:
+            return None, '回调 appid 不匹配'
+        if resource.get('mchid') and self.mch_id and str(resource['mchid']) != str(self.mch_id):
+            return None, '回调 mchid 不匹配'
+        return resource, None
+
     def verify_callback(self, request_data):
-        """
-        验证支付回调 (API v3)
-
-        Args:
-            request_data: Flask request 对象或 dict
-
-        Returns:
-            dict: {
-                'success': bool,
-                'data': {
-                    'order_no': str,
-                    'transaction_id': str,
-                    'amount': float
-                },
-                'error': str
-            }
-        """
+        """验证支付回调 (API v3, MONEY_FIX_V2)。request_data=Flask request。"""
         try:
-            print(f"\n🔍 验证微信支付回调...")
-
-            # 如果是 Flask request 对象，获取 JSON 数据
-            if hasattr(request_data, 'get_json'):
-                callback_data = request_data.get_json()
-            else:
-                callback_data = request_data
-
-            # 使用SDK验证回调
-            code, message, decrypted_data = self.client.callback(
-                headers=request_data.headers if hasattr(request_data, 'headers') else {},
-                body=callback_data
-            )
-
-            # 检查验证结果
-            if code == 200 and decrypted_data:
-                # 获取订单信息
-                resource = decrypted_data.get('resource', {})
-                cipher_text = resource.get('ciphertext', '')
-                nonce = resource.get('nonce', '')
-                associated_data = resource.get('associated_data', '')
-
-                # 解密数据
-                decrypted = self.client.decrypt(
-                    ciphertext=cipher_text,
-                    nonce=nonce,
-                    associated_data=associated_data
-                )
-
-                # 解析JSON
-                import json
-                order_data = json.loads(decrypted)
-
-                # 验证支付状态
-                if order_data.get('trade_state') == 'SUCCESS':
-                    print(f"✅ 支付成功!")
-                    print(f"   订单号: {order_data.get('out_trade_no')}")
-                    print(f"   微信订单号: {order_data.get('transaction_id')}")
-                    print(f"   支付金额: {order_data.get('amount', {}).get('total', 0) / 100} 元")
-
-                    return {
-                        'success': True,
-                        'data': {
-                            'order_no': order_data.get('out_trade_no'),
-                            'transaction_id': order_data.get('transaction_id'),
-                            'amount': order_data.get('amount', {}).get('total', 0) / 100
-                        }
-                    }
-                else:
-                    error_msg = f"支付失败: {order_data.get('trade_state_desc', '未知错误')}"
-                    print(f"❌ {error_msg}")
-                    return {
-                        'success': False,
-                        'error': error_msg
-                    }
-            else:
-                error_msg = message or '签名验证失败'
-                print(f"❌ {error_msg}")
-                return {
-                    'success': False,
-                    'error': error_msg
-                }
-
+            order_data, error = self._callback_resource(request_data)
+            if error:
+                print(f"MONEY_FIX_V2 wechat callback verify failed: {error}")
+                return {'success': False, 'error': error}
+            if order_data.get('trade_state') != 'SUCCESS':
+                return {'success': False,
+                        'error': f"支付未成功: {order_data.get('trade_state_desc', order_data.get('trade_state', '未知'))}"}
+            amount_fen = (order_data.get('amount') or {}).get('total')
+            if amount_fen is None or int(amount_fen) <= 0:
+                return {'success': False, 'error': '回调金额缺失'}
+            print(f"MONEY_FIX_V2 wechat callback verified order_no={order_data.get('out_trade_no')}")
+            return {'success': True, 'data': {
+                'order_no': order_data.get('out_trade_no'),
+                'transaction_id': order_data.get('transaction_id'),
+                'amount': int(amount_fen) / 100}}
         except Exception as e:
-            print(f"❌ 验证微信支付回调异常: {e}")
-            import traceback
-            traceback.print_exc()
-            return {
-                'success': False,
-                'error': str(e)
-            }
+            print(f"MONEY_FIX_V2 wechat callback verify exception: {e}")
+            return {'success': False, 'error': str(e)}
 
     def query_order(self, order_no):
         """
@@ -347,7 +328,9 @@ class WeChatPayClient:
                     'success': True,
                     'trade_state': trade_state,
                     'transaction_id': result.get('transaction_id', ''),
-                    'trade_state_desc': result.get('trade_state_desc', '')
+                    'trade_state_desc': result.get('trade_state_desc', ''),
+                    # MONEY_FIX_V2 查单发货同样核金额
+                    'amount': ((result.get('amount') or {}).get('total') or 0) / 100
                 }
             else:
                 error_msg = '查询订单失败：' + str(result) if result else '查询订单失败'
@@ -481,93 +464,31 @@ class WeChatPayClient:
         return f'退款失败: {error_msg or str(result)}'
 
     def verify_refund_callback(self, request_data):
-        """
-        验证退款回调 (API v3)
-
-        Args:
-            request_data: Flask request 对象或 dict
-
-        Returns:
-            dict: {
-                'success': bool,
-                'data': {
-                    'order_no': str,
-                    'refund_no': str,
-                    'refund_id': str,
-                    'status': str,  # SUCCESS/PROCESSING/ABNORMAL/CLOSED
-                    'amount': float
-                },
-                'error': str
-            }
-        """
+        """验证退款回调 (API v3, MONEY_FIX_V2)。request_data=Flask request。"""
         try:
-            print(f"\n🔍 验证微信退款回调...")
-
-            if hasattr(request_data, 'get_json'):
-                callback_data = request_data.get_json()
-            else:
-                callback_data = request_data
-
-            # 使用SDK验证回调
-            code, message, decrypted_data = self.client.callback(
-                headers=request_data.headers if hasattr(request_data, 'headers') else {},
-                body=callback_data
-            )
-
-            if code == 200 and decrypted_data:
-                resource = decrypted_data.get('resource', {})
-                cipher_text = resource.get('ciphertext', '')
-                nonce = resource.get('nonce', '')
-                associated_data = resource.get('associated_data', '')
-
-                # 解密数据
-                decrypted = self.client.decrypt(
-                    ciphertext=cipher_text,
-                    nonce=nonce,
-                    associated_data=associated_data
-                )
-
-                import json
-                refund_data = json.loads(decrypted)
-
-                refund_status = refund_data.get('refund_status', '')
-                print(f"   退款状态: {refund_status}")
-                print(f"   原订单号: {refund_data.get('out_trade_no')}")
-                print(f"   退款单号: {refund_data.get('out_refund_no')}")
-                print(f"   微信退款单号: {refund_data.get('refund_id')}")
-
-                if refund_status == 'SUCCESS':
-                    return {
-                        'success': True,
-                        'data': {
-                            'order_no': refund_data.get('out_trade_no'),
-                            'refund_no': refund_data.get('out_refund_no'),
-                            'refund_id': refund_data.get('refund_id'),
-                            'status': refund_status,
-                            'amount': refund_data.get('amount', {}).get('refund', 0) / 100
-                        }
-                    }
-                else:
-                    return {
-                        'success': False,
-                        'error': f"退款状态异常: {refund_status}"
-                    }
-            else:
-                error_msg = message or '退款回调签名验证失败'
-                print(f"❌ {error_msg}")
-                return {
-                    'success': False,
-                    'error': error_msg
-                }
-
+            refund_data, error = self._callback_resource(request_data)
+            if error:
+                print(f"MONEY_FIX_V2 refund callback verify failed: {error}")
+                return {'success': False, 'error': error}
+            refund_status = refund_data.get('refund_status', '')
+            if refund_status != 'SUCCESS':
+                return {'success': False, 'error': f"退款状态异常: {refund_status}"}
+            refund_fen = (refund_data.get('amount') or {}).get('refund')
+            if refund_fen is None or int(refund_fen) <= 0:
+                return {'success': False, 'error': '退款回调金额缺失'}
+            if not refund_data.get('out_refund_no'):
+                return {'success': False, 'error': '退款回调缺少退款单号'}
+            print(f"MONEY_FIX_V2 refund callback verified order_no={refund_data.get('out_trade_no')} "
+                  f"refund_no={refund_data.get('out_refund_no')}")
+            return {'success': True, 'data': {
+                'order_no': refund_data.get('out_trade_no'),
+                'refund_no': refund_data.get('out_refund_no'),
+                'refund_id': refund_data.get('refund_id'),
+                'status': refund_status,
+                'amount': int(refund_fen) / 100}}
         except Exception as e:
-            print(f"❌ 验证退款回调异常: {e}")
-            import traceback
-            traceback.print_exc()
-            return {
-                'success': False,
-                'error': str(e)
-            }
+            print(f"MONEY_FIX_V2 refund callback verify exception: {e}")
+            return {'success': False, 'error': str(e)}
 
     def generate_response(self, success=True, message='OK'):
         """
@@ -654,12 +575,59 @@ class WeChatPayClient:
                     'payment_no': result.get('payment_no', ''),
                     'partner_trade_no': partner_trade_no
                 }
-            else:
-                err_msg = result.get('err_code_des', result.get('return_msg', '提现失败'))
-                return {'success': False, 'error': err_msg}
+            err_code = result.get('err_code', '')
+            err_msg = result.get('err_code_des', result.get('return_msg', '提现失败'))
+            # MONEY_FIX_V2 系统类错误结果未知：必须用同一单号查单对账，
+            # 不能直接退回预扣（可能已打款，退回会双付）
+            unknown = err_code in ('SYSTEMERROR', 'FREQUENCY_LIMITED') or \
+                result.get('return_code') != 'SUCCESS'
+            return {'success': False, 'error': err_msg,
+                    'err_code': err_code, 'unknown': unknown}
 
         except Exception as e:
-            return {'success': False, 'error': str(e)}
+            # 超时/网络异常：打款结果未知，禁止退回预扣
+            return {'success': False, 'error': str(e), 'unknown': True}
+
+    def query_transfer(self, partner_trade_no):
+        """MONEY_FIX_V2 企业付款查单对账（API v2 gettransferinfo）。
+        返回 {success, status: SUCCESS/FAILED/PROCESSING/UNKNOWN, payment_no, error}。
+        查不到/异常一律 UNKNOWN，调用方不得退回预扣。"""
+        import hashlib
+        import xml.etree.ElementTree as ET
+        from config import get_config
+        config = get_config()
+        params = {
+            'nonce_str': ''.join(random.choices(string.ascii_letters + string.digits, k=32)),
+            'partner_trade_no': partner_trade_no,
+            'mch_id': self.mch_id,
+            'appid': self.appid,
+        }
+        params['sign'] = self._generate_v2_sign(params, config.WECHAT_API_KEY)
+        try:
+            import requests
+            resp = requests.post(
+                'https://api.mch.weixin.qq.com/mmpaymkttransfers/gettransferinfo',
+                data=self._dict_to_xml(params).encode('utf-8'),
+                cert=(self.config.WECHAT_PAY_CERT_PATH, self.config.WECHAT_PAY_KEY_PATH),
+                headers={'Content-Type': 'application/xml'}, timeout=15)
+            root = ET.fromstring(resp.content)
+            result = {elem.tag: elem.text for elem in root}
+            if result.get('return_code') != 'SUCCESS':
+                return {'success': False, 'status': 'UNKNOWN',
+                        'error': result.get('return_msg', '查单失败')}
+            if result.get('result_code') != 'SUCCESS':
+                if result.get('err_code') == 'NOT_FOUND':
+                    return {'success': True, 'status': 'FAILED',
+                            'error': result.get('err_code_des', '付款单不存在')}
+                return {'success': False, 'status': 'UNKNOWN',
+                        'error': result.get('err_code_des', '查单结果未知')}
+            status = (result.get('status') or '').upper()
+            mapped = {'SUCCESS': 'SUCCESS', 'FAILED': 'FAILED'}.get(status, 'PROCESSING')
+            return {'success': True, 'status': mapped,
+                    'payment_no': result.get('detail_id', ''),
+                    'error': result.get('reason', '')}
+        except Exception as e:
+            return {'success': False, 'status': 'UNKNOWN', 'error': str(e)}
 
     def _generate_v2_sign(self, params, api_key):
         """API v2 MD5签名"""

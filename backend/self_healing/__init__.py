@@ -15,7 +15,7 @@ Phase 3: 进化层（防御规则、趋势分析、健康评分）
     alert_manager, collector = init_self_healing(
         app=app,
         db=db,
-        is_developer_func=is_developer,
+        is_admin_func=is_admin,
         redis_client=redis_client,
     )
 """
@@ -35,7 +35,7 @@ _evolution_analyzer = None
 _bug_recorder = None
 
 
-def init_self_healing(app, db=None, is_developer_func=None, redis_client=None):
+def init_self_healing(app, db=None, is_admin_func=None, redis_client=None):
     """
     初始化自愈系统（一行接入任何 Flask 项目）
     """
@@ -160,12 +160,13 @@ def init_self_healing(app, db=None, is_developer_func=None, redis_client=None):
     # 12. 注册监控面板 API
     from .api import monitor_bp, _init_api
 
-    def _default_is_developer():
+    # ACCOUNT_ISOLATION_V1: 监控/修复属管理员权限，注入 is_admin
+    def _default_is_admin():
         return False
 
     _init_api(
         app, _alert_manager, _collector, db,
-        is_developer_func or _default_is_developer,
+        is_admin_func or _default_is_admin,
         fixer=_fixer,
         approval_manager=_approval_manager,
         rule_engine=_rule_engine,

@@ -246,6 +246,7 @@
 .edit-reference-preview {
   width: 100%;
   height: 100%;
+  background: #fff7ed; /* MEDIA_FIT_V1 */
 }
 
 .edit-reference-placeholder {
@@ -357,7 +358,7 @@
   width: 100%;
   height: 320rpx;
   border-radius: 12rpx;
-  background: #f5f5f5;
+  background: #fff7ed; /* MEDIA_FIT_V1 */
 }
 
 .result-actions {
@@ -505,6 +506,7 @@
 }
 
 .drama-video {
+  background: #fff7ed; /* MEDIA_FIT_V1 */
   margin-top: 24rpx;
   width: 100%;
   height: 760rpx;
@@ -632,3 +634,31 @@
 .hair-lib-tag{padding:10rpx 20rpx;border-radius:28rpx;background:#f5f5f5;color:#555;font-size:25rpx;border:2rpx solid transparent}
 .hair-lib-tag.active{background:#ffedd5;color:#ea580c;border-color:#f97316;font-weight:600}
 .hair-lib-tip{margin-top:16rpx;font-size:23rpx;color:#aaa}
+
+/* HAIR_PREF_V1 发型库自定义：置顶徽标/自定义图标/长按提示 */
+.suggestion-card{position:relative}
+.suggestion-card.pinned{border-color:#fed7aa;background:#fff7ed}
+.pin-badge{position:absolute;top:4rpx;left:4rpx;width:32rpx;height:32rpx;line-height:32rpx;text-align:center;font-size:18rpx;color:#fff;background:#f97316;border-radius:50%;z-index:1}
+.hair-lib-card{position:relative}
+.hair-lib-thumb-icon{border-radius:12rpx;background:#ddd}
+.hair-lib-pref-tip{margin-bottom:16rpx;font-size:23rpx;color:#ea580c}
+
+/* HAIR_LIB_CUSTOM_V1 / HAIR_PERM_DYE_GENDER_V1 / HAIR_COLOR_CARD_V1 */
+.hair-lib-card .custom-badge{position:absolute;top:4rpx;right:4rpx;width:32rpx;height:32rpx;line-height:32rpx;text-align:center;font-size:18rpx;color:#fff;background:#f97316;border-radius:50%;z-index:1}
+.hair-lib-card.add-card{border:2rpx dashed #fed7aa;background:#fff7ed}
+.color-card{margin-top:16rpx;padding:20rpx;background:#fff;border:2rpx solid #ffedd5;border-radius:16rpx}
+.color-grid{display:flex;flex-wrap:wrap;gap:14rpx;margin-top:16rpx}
+.color-item{width:calc((100% - 70rpx)/6);box-sizing:border-box;display:flex;flex-direction:column;align-items:center;padding:12rpx 2rpx;background:#fafafa;border:2rpx solid transparent;border-radius:14rpx}
+.color-item.active{background:#fff7ed;border-color:#f97316}
+.color-swatch{width:64rpx;height:64rpx;border-radius:50%;border:2rpx solid rgba(0,0,0,.12)}
+.color-item.active .color-swatch{box-shadow:0 0 0 4rpx #ffedd5,0 0 0 6rpx #f97316}
+.color-name{margin-top:8rpx;font-size:23rpx;color:#333;text-align:center}
+.color-item.active .color-name{color:#ea580c;font-weight:600}
+.color-hex{margin-top:2rpx;font-size:18rpx;color:#bbb;text-align:center}
+.color-clear{margin-top:18rpx;text-align:center;padding:16rpx 0;border-radius:12rpx;background:#fff7ed;border:2rpx solid #fed7aa;color:#ea580c;font-size:26rpx}
+
+/* HAIR_COLOR_LIB_V2 色彩库与发型库同构 */
+.color-lib-title{margin-top:28rpx}
+.color-swatch-lg{border-radius:50%;border:2rpx solid rgba(0,0,0,.12);box-sizing:border-box}
+.hair-lib-card .color-swatch-lg{width:84rpx;height:84rpx}
+.suggestion-card .color-swatch-lg{margin:0 auto}

@@ -15,7 +15,7 @@
 .tip-text {
   font-size: 24rpx;
   color: #ff6b6b;
-  background: linear-gradient(90deg, #ff6b6b, #ffa500, #4ecdc4, #45b7d1);
+  background: linear-gradient(90deg, #ff6b6b, #ffa500, #ff9a3d, #f97316);
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;

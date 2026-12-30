@@ -11,13 +11,31 @@ from dotenv import load_dotenv
 # 加载环境变量
 load_dotenv()
 
+# ACCOUNT_ISOLATION_V1: 运行环境与特权兜底。
+# APP_ENV 未设置时回退 FLASK_ENV；两者都未设置则为空（未知环境）。
+# 只有 APP_ENV in {"development", "local"} 才允许开发者/实验/DEBUG
+# 特权生效；生产或未知环境一律强制关闭（fail-closed），只报警、
+# 不拒绝启动（config 会被运维/迁移脚本导入，拒绝启动会连带打挂脚本）。
+# 管理员（ADMIN_ACCOUNTS）不受此限：关特权不能锁死管理员大盘/退款审批。
+APP_ENV = (os.getenv("APP_ENV") or os.getenv("FLASK_ENV") or "").strip().lower()
+IS_DEVELOPMENT_ENV = APP_ENV in ("development", "local")
+# 兼容别名，供 B/C 组判断“特权开关是否允许生效”
+PRIVILEGE_ENV_ALLOWED = IS_DEVELOPMENT_ENV
+_DEBUG_RAW = os.getenv("DEBUG", "False").lower() == "true"
+
+
+APP_VERSION = "V1.26.0"
+
 
 class Config:
     """基础配置"""
 
+    APP_VERSION = APP_VERSION
+
     # Flask配置
     SECRET_KEY = os.getenv("SECRET_KEY", os.urandom(24).hex())
-    DEBUG = os.getenv("DEBUG", "False").lower() == "true"
+    # ACCOUNT_ISOLATION_V1: 非 development/local 环境 DEBUG 强制关
+    DEBUG = _DEBUG_RAW and IS_DEVELOPMENT_ENV
 
     # 服务器配置
     SERVER_HOST = os.getenv("SERVER_HOST", "localhost:5003")
@@ -48,6 +66,8 @@ class Config:
 
     # 微信小程序配置
     WECHAT_APP_ID = os.getenv("WECHAT_APP_ID")
+    # SHARE_ATTR_V2: 小程序码打开的环境版本 release正式/trial体验/develop开发，默认正式
+    WECHAT_MINIPROGRAM_ENV_VERSION = os.getenv("WECHAT_MINIPROGRAM_ENV_VERSION", "release")
     WECHAT_APP_SECRET = os.getenv("WECHAT_APP_SECRET")
 
     # 微信支付配置 (API v2 - 向后兼容)
@@ -70,6 +90,9 @@ class Config:
     VIRTUAL_OFFER_ID = os.getenv("VIRTUAL_OFFER_ID", "")  # 虚拟支付 OfferID
     VIRTUAL_SANDBOX_APP_KEY = os.getenv("VIRTUAL_SANDBOX_APP_KEY", "")  # 沙箱 AppKey
     VIRTUAL_PRODUCTION_APP_KEY = os.getenv("VIRTUAL_PRODUCTION_APP_KEY", "")  # 现网 AppKey
+    # MONEY_FIX_V2 消息推送验签（MP后台 开发管理-消息推送 的 Token/EncodingAESKey）
+    WECHAT_MESSAGE_TOKEN = os.getenv("WECHAT_MESSAGE_TOKEN", "")
+    WECHAT_MESSAGE_ENCODING_AES_KEY = os.getenv("WECHAT_MESSAGE_ENCODING_AES_KEY", "")
     # 虚拟商品ID映射（充值档位和会员）
     # 格式: {"10": "virtual_goods_id_10", "20": "virtual_goods_id_20", ...}
     WECHAT_VIRTUAL_GOODS_IDS = {
@@ -284,11 +307,14 @@ GUEST_MODE_CONFIG = {
 # 纯环境变量，默认全部关闭；已移除 debug_config.py fallback：
 # 生产即使误部署 debug_config.py 也不会被读取，开关关就是关。
 # 本地开发在 backend/.env（或启动环境）设置，例如：
+#   APP_ENV=development
 #   DEVELOPER_MODE_ENABLED=true
 #   DEVELOPER_ACCOUNTS=<开发者user_id，逗号分隔>
 #   EXPERIMENT_MODE_ENABLED=true
 #   EXPERIMENT_USER_IDS=<实验账号user_id，逗号分隔>
-# 生产：不设或设为 false，并重启后端；实验接口随即 404、前端入口消失。
+#   ADMIN_ACCOUNTS=<管理员user_id，逗号分隔>  # 可选，未设回退 DEVELOPER_ACCOUNTS
+# 生产：APP_ENV=production（或不设）；即使误开开发者/实验/DEBUG 也会被
+# ACCOUNT_ISOLATION_V1 强制关闭并报警，管理员名单不受影响。
 def _parse_id_list(raw):
     ids = []
     for part in (raw or "").split(","):
@@ -302,10 +328,60 @@ def _parse_id_list(raw):
     return ids
 
 
-DEVELOPER_MODE_ENABLED = os.getenv("DEVELOPER_MODE_ENABLED", "False").lower() == "true"
+# ACCOUNT_ISOLATION_V1: 原始开关只代表“想开”；有效开关还必须在
+# development/local 环境。现有调用方读的 DEVELOPER_MODE_ENABLED /
+# EXPERIMENT_MODE_ENABLED 一律是有效值，生产误开自动失效。
+DEVELOPER_MODE_ENABLED_RAW = os.getenv("DEVELOPER_MODE_ENABLED", "False").lower() == "true"
 DEVELOPER_ACCOUNTS = _parse_id_list(os.getenv("DEVELOPER_ACCOUNTS", ""))
-EXPERIMENT_MODE_ENABLED = os.getenv("EXPERIMENT_MODE_ENABLED", "False").lower() == "true"
+EXPERIMENT_MODE_ENABLED_RAW = os.getenv("EXPERIMENT_MODE_ENABLED", "False").lower() == "true"
 EXPERIMENT_USER_IDS = _parse_id_list(os.getenv("EXPERIMENT_USER_IDS", ""))
+
+DEVELOPER_MODE_ENABLED = DEVELOPER_MODE_ENABLED_RAW and IS_DEVELOPMENT_ENV
+EXPERIMENT_MODE_ENABLED = EXPERIMENT_MODE_ENABLED_RAW and IS_DEVELOPMENT_ENV
+# Config.DEBUG 已在类定义处按同一规则强制；此处再兜底一次，防子类/外部改写后不一致
+if not IS_DEVELOPMENT_ENV:
+    Config.DEBUG = False
+    DevelopmentConfig.DEBUG = False
+
+# ACCOUNT_ISOLATION_V1: 管理员名单与开发者名单拆开。
+# ADMIN_ACCOUNTS 未设置 -> 回退 DEVELOPER_ACCOUNTS 名单（存量部署零改动，
+# 管理员 ID 不变）；显式设为空字符串 -> 无管理员（明确关闭，不回退）。
+# 管理员判定只看此名单，不受 DEVELOPER_MODE_ENABLED / APP_ENV 影响。
+_admin_raw = os.getenv("ADMIN_ACCOUNTS")
+if _admin_raw is None:
+    ADMIN_ACCOUNTS = list(DEVELOPER_ACCOUNTS)
+    _admin_source = "fallback_developer_accounts"
+else:
+    ADMIN_ACCOUNTS = _parse_id_list(_admin_raw)
+    _admin_source = "env"
+# 同步挂到 Config 上，供走 get_config() 的调用方读取
+Config.ADMIN_ACCOUNTS = ADMIN_ACCOUNTS
+Config.APP_ENV = APP_ENV
+
+_privilege_forced_off = (not IS_DEVELOPMENT_ENV) and (
+    DEVELOPER_MODE_ENABLED_RAW or EXPERIMENT_MODE_ENABLED_RAW or _DEBUG_RAW)
+if _privilege_forced_off:
+    print(
+        "ACCOUNT_ISOLATION_V1 WARNING privilege_forced_off app_env=%r "
+        "developer_raw=%s experiment_raw=%s debug_raw=%s "
+        "effective_developer=False effective_experiment=False effective_debug=False "
+        "(set APP_ENV=development or APP_ENV=local to enable privileges; "
+        "admin accounts are unaffected)" % (
+            APP_ENV, DEVELOPER_MODE_ENABLED_RAW,
+            EXPERIMENT_MODE_ENABLED_RAW, _DEBUG_RAW),
+        flush=True,
+    )
+print(
+    "ACCOUNT_ISOLATION_V1 config app_env=%r is_development_env=%s "
+    "developer_enabled=%s developer_count=%d "
+    "experiment_enabled=%s experiment_count=%d "
+    "admin_count=%d admin_source=%s debug=%s" % (
+        APP_ENV, IS_DEVELOPMENT_ENV,
+        DEVELOPER_MODE_ENABLED, len(DEVELOPER_ACCOUNTS),
+        EXPERIMENT_MODE_ENABLED, len(EXPERIMENT_USER_IDS),
+        len(ADMIN_ACCOUNTS), _admin_source, Config.DEBUG),
+    flush=True,
+)
 print(
     "EXPERIMENT_V1 config developer_enabled=%s developer_count=%d "
     "experiment_enabled=%s experiment_count=%d" % (

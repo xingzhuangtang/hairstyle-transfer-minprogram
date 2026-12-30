@@ -1,5 +1,5 @@
 // pages/profile/profile.js
-import { getUser, isPremium, logout, refreshUserInfo, isDeveloperAccount } from '../../utils/auth.js'
+import { getUser, isPremium, logout, refreshUserInfo } from '../../utils/auth.js'
 import { checkPremium, requireLogin } from '../../utils/auth.js'
 import { API_BASE_URL } from '../../utils/constants.js'
 import { post } from '../../utils/request.js'
@@ -12,12 +12,16 @@ Page({
   data: {
     userInfo: {},
     isPremium: false,
+    isAdmin: false,
     isDeveloper: false,
     isExperiment: false,
     experimentLoading: false,
     experimentCustomBalance: '',
     experimentScissor: '',
     experimentComb: '',
+    developerLoading: false,
+    developerScissor: '',
+    developerComb: '',
     memberLevelName: '普通用户',
     totalHairs: 0,
     daysRemaining: 0,
@@ -48,6 +52,8 @@ Page({
     tProfileRefundApply: '退款申请',
     tProfileDeviceManage: '设备管理',
     tProfileAboutUs: '关于我们',
+    tAnnouncementTitle: '公告',
+    tAnnouncementAdmin: '公告管理',
     tProfileRegistered: '普通用户',
     tProfileClearData: '清除数据，重新测试（模拟新客户）',
     tProfileVipMember: 'VIP 会员',
@@ -146,6 +152,8 @@ Page({
       tProfileRefundApply: t('profile.refundApply'),
       tProfileDeviceManage: t('profile.deviceManage'),
       tProfileAboutUs: t('profile.aboutUs'),
+      tAnnouncementTitle: t('announcement.title'),
+      tAnnouncementAdmin: t('announcement.adminTitle'),
       tProfileRegistered: t('profile.registered'),
       tProfileClearData: t('profile.clearData'),
       tProfileVipMember: t('profile.vipMember'),
@@ -191,8 +199,11 @@ Page({
 
       if (res.success && res.user) {
         const userInfo = res.user
-        const isPremium = userInfo.member_level === 'vip'
-        const isDeveloper = isDeveloperAccount()
+        const isPremium = typeof userInfo.is_vip === 'boolean' ? userInfo.is_vip : (userInfo.member_level === 'vip' && (!userInfo.member_expire_at || new Date(userInfo.member_expire_at) > new Date()))
+        // ADMIN_ISO_V1 三标志分开认后端下发：is_admin 只看白名单（管理员菜单），
+        // is_developer 开关控制（开发者特权），is_experiment 开关控制（实验面板）
+        const isAdmin = userInfo.is_admin === true
+        const isDeveloper = userInfo.is_developer === true
         const isExperiment = userInfo.is_experiment === true  // EXPERIMENT_V1 后端下发，不写死ID
         const totalHairs = (userInfo.scissor_hairs || 0) + (userInfo.comb_hairs || 0)
 
@@ -210,9 +221,10 @@ Page({
         this.setData({
           userInfo: userInfo,
           isPremium: isPremium,
+          isAdmin: isAdmin,
           isDeveloper: isDeveloper,
           isExperiment: isExperiment,
-          memberLevelName: userInfo.member_level === 'vip' ? getApp().t('member.companionVip') : this.data.tProfileNormalUser,
+          memberLevelName: isPremium ? getApp().t('member.companionVip') : (userInfo.member_level === 'vip' ? '过期会员' : this.data.tProfileNormalUser),
           totalHairs: totalHairs,
           daysRemaining: daysRemaining > 0 ? daysRemaining : 0,
           hoursRemaining: hoursRemaining > 0 ? hoursRemaining : 0,
@@ -226,6 +238,7 @@ Page({
         this.setData({
           userInfo: {},
           isPremium: false,
+          isAdmin: false,
           isDeveloper: false,
           isExperiment: false,
           memberLevelName: this.data.tCommonGuest,
@@ -241,6 +254,7 @@ Page({
       this.setData({
         userInfo: {},
         isPremium: false,
+        isAdmin: false,
         isDeveloper: false,
         isExperiment: false,
         memberLevelName: this.data.tCommonGuest,
@@ -442,8 +456,11 @@ Page({
   },
 
   /**
-   * 跳转到客户档案（开发者功能）
+   * 跳转到客户档案（管理员功能，ADMIN_ISO_V1 认 is_admin）
    */
+  goToAnnouncement() { wx.navigateTo({ url: '/pages/announcement/announcement' }) }, // ANNOUNCE_V1
+  goToAnnouncementAdmin() { wx.navigateTo({ url: '/pages/announcement/announcement?admin=1' }) }, // ANNOUNCE_FIX_V1
+
   goToCustomerAdmin() {
     wx.navigateTo({
       url: '/pages/customer-admin/customer-admin'
@@ -451,7 +468,7 @@ Page({
   },
 
   /**
-   * 跳转到留言管理（开发者功能）
+   * 跳转到留言管理（管理员功能，ADMIN_ISO_V1 认 is_admin）
    */
   goToMessageAdmin() {
     wx.navigateTo({
@@ -460,7 +477,7 @@ Page({
   },
 
   /**
-   * 跳转到退款权限管理（开发者功能）
+   * 跳转到退款权限管理（管理员功能，ADMIN_ISO_V1 认 is_admin）
    */
   goToRefundAdmin() {
     wx.navigateTo({
@@ -469,7 +486,7 @@ Page({
   },
 
   /**
-   * 跳转到系统监控（开发者功能）
+   * 跳转到系统监控（管理员功能，ADMIN_ISO_V1 认 is_admin）
    */
   goToMonitor() {
     wx.navigateTo({
@@ -513,10 +530,10 @@ Page({
   },
 
   /**
-   * DEACTIVATE_FIX_V1 注销账号：双重确认（开发者/实验账号入口不显示，后端亦拒绝）
+   * DEACTIVATE_FIX_V1 注销账号：双重确认（ADMIN_ISO_V1 管理员/开发者/实验账号入口不显示，后端亦拒绝）
    */
   handleDeactivate() {
-    if (this.data.deactivateLoading || this.data.isDeveloper || this.data.isExperiment) return
+    if (this.data.deactivateLoading || this.data.isAdmin || this.data.isDeveloper || this.data.isExperiment) return
     wx.showModal({
       title: this.data.tProfileDeactivateTitle,
       content: this.data.tProfileDeactivateContent,
@@ -734,6 +751,106 @@ Page({
         if (res.confirm) this._experimentCall('/api/experiment/restore', {}, '已恢复')
       }
     })
+  },
+
+  // PHONE_UNIQUE_V1 实验账号解绑自己手机号：无参调用，普通客户后端403
+  onExperimentUnbindPhone() {
+    if (this.data.experimentLoading) return
+    wx.showModal({
+      title: '解绑手机号（实验账号）',
+      content: '只清除实验账号绑定的手机号，余额、历史记录和推广关系都不动；已领取的264发丝不会重发。确定解绑？',
+      confirmText: '确定解绑',
+      cancelText: '取消',
+      confirmColor: '#ff6600',
+      success: (res) => {
+        if (res.confirm) this.doExperimentUnbindPhone()
+      }
+    })
+  },
+
+  async doExperimentUnbindPhone() {
+    if (this.data.experimentLoading) return
+    this.setData({ experimentLoading: true })
+    try {
+      const res = await post('/api/auth/unbind-phone', {})
+      if (res && res.success) {
+        wx.showToast({ title: res.already_unbound ? '当前未绑定手机号' : '手机号已解绑', icon: 'success' })
+        await this.loadUserInfo()
+      } else {
+        wx.showToast({ title: (res && res.error) || '解绑失败', icon: 'none', duration: 3000 })
+      }
+    } catch (e) {
+      // 403等后端错误由request.js透传e.error
+      wx.showToast({ title: (e && e.error) || '解绑失败', icon: 'none', duration: 3000 })
+    } finally {
+      this.setData({ experimentLoading: false })
+    }
+  },
+
+  // DEV_BALANCE_V1 开发者双卡槽自由充值/设置（仅 is_developer 显示，后端再判定）
+  onDeveloperScissorInput(e) {
+    this.setData({ developerScissor: e.detail.value })
+  },
+
+  onDeveloperCombInput(e) {
+    this.setData({ developerComb: e.detail.value })
+  },
+
+  async onDeveloperBalance(e) {
+    const mode = e.currentTarget.dataset.mode
+    const scissorRaw = String(this.data.developerScissor || '').trim()
+    const combRaw = String(this.data.developerComb || '').trim()
+    const valid = (raw) => /^\d+$/.test(raw) && Number(raw) >= 0 && Number(raw) <= 1000000
+    if (mode === 'set' && (!valid(scissorRaw) || !valid(combRaw))) {
+      wx.showToast({ title: '设置时剪刀和梳子都请输入0-1000000整数', icon: 'none' })
+      return
+    }
+    if (mode === 'add' && ((scissorRaw && !valid(scissorRaw)) || (combRaw && !valid(combRaw)) || (!scissorRaw && !combRaw))) {
+      wx.showToast({ title: '请输入0-1000000整数', icon: 'none' })
+      return
+    }
+    if (this.data.developerLoading) return
+    this.setData({ developerLoading: true })
+    try {
+      const res = await post('/api/developer/balance', {
+        mode,
+        scissor_hairs: scissorRaw ? Number(scissorRaw) : 0,
+        comb_hairs: combRaw ? Number(combRaw) : 0
+      })
+      if (res && res.success) {
+        wx.showToast({ title: '剪刀' + res.scissor_hairs + '发丝 梳子' + res.comb_hairs + '发丝', icon: 'success' })
+        await this.loadUserInfo()
+      } else {
+        wx.showToast({ title: (res && res.error) || '开发者充值失败', icon: 'none', duration: 3000 })
+      }
+    } catch (err) {
+      wx.showToast({ title: (err && err.error) || '开发者充值失败（开关可能已关）', icon: 'none', duration: 3000 })
+      await this.loadUserInfo()
+    } finally {
+      this.setData({ developerLoading: false })
+    }
+  },
+
+  // DEV_MEMBER_V1 开发者会员身份切换（仅 is_developer 显示，后端再判定；只改自身）
+  async onDeveloperMemberIdentity(e) {
+    const identity = e.currentTarget.dataset.identity
+    const labels = { member: '会员', normal: '普通用户', expired_member: '过期会员', restore: '原会员状态' }
+    if (this.data.developerLoading) return
+    this.setData({ developerLoading: true })
+    try {
+      const res = await post('/api/developer/member-identity', { identity })
+      if (res && res.success) {
+        wx.showToast({ title: '已切换为' + (labels[identity] || identity), icon: 'success' })
+        await this.loadUserInfo()
+      } else {
+        wx.showToast({ title: (res && res.error) || '身份切换失败', icon: 'none', duration: 3000 })
+      }
+    } catch (err) {
+      wx.showToast({ title: (err && err.error) || '身份切换失败（开关可能已关）', icon: 'none', duration: 3000 })
+      await this.loadUserInfo()
+    } finally {
+      this.setData({ developerLoading: false })
+    }
   },
 
   async _experimentCall(url, data, okTitle) {

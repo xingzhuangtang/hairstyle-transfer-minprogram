@@ -313,6 +313,7 @@ Page({
           : a.status === 'rejected' ? 'status-rejected' : 'status-pending',
         canDecide: a.status === 'pending' || a.status === 'failed',
         canReject: a.status === 'pending' || a.status === 'failed' || a.status === 'manual',
+        canManualComplete: a.status === 'manual',
         formattedCreatedAt: this.formatTime(a.created_at),
         formattedApprovedAt: a.approved_at ? this.formatTime(a.approved_at) : null
       }))
@@ -380,6 +381,38 @@ Page({
       this.loadApplications(this.data.appStatusFilter)
     } catch (err) {
       wx.showToast({ title: err.message || this.data.tRaOperationFail, icon: 'none', duration: 3000 })
+    }
+  },
+
+  // PROMO_V3 人工退款确认：先在微信后台人工退款，再点此收尾扣回发丝/佣金
+  async onManualComplete(e) {
+    const id = e.currentTarget.dataset.id
+    const item = this.data.applications.find(a => a.id === id)
+    const res = await new Promise(resolve => wx.showModal({
+      title: '确认人工退款完成',
+      content: `请确认已在微信后台人工退款 ¥${item && item.actual_refund_amount != null ? item.actual_refund_amount : item.refund_amount}。确认后系统扣回发丝并扣回推广佣金。`,
+      success: resolve
+    }))
+    if (!res.confirm) return
+    try {
+      const token = getToken()
+      await new Promise((resolve, reject) => {
+        wx.request({
+          url: `${API_BASE_URL}/api/admin/refund/applications/${id}/manual-complete`,
+          method: 'POST', data: {},
+          header: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+          success: (r) => {
+            if (r.statusCode === 200 && r.data.success) resolve(r.data)
+            else reject(new Error((r.data && r.data.error) || '操作失败'))
+          },
+          fail: () => reject(new Error('网络失败'))
+        })
+      })
+      wx.showToast({ title: '人工退款已收尾', icon: 'success' })
+      this.setData({ appPage: 1, applications: [], appHasMore: true })
+      this.loadApplications(this.data.appStatusFilter)
+    } catch (err) {
+      wx.showToast({ title: err.message || '操作失败', icon: 'none', duration: 3000 })
     }
   },
 

@@ -3,7 +3,7 @@ import { getMemberInfo } from '../../api/member.js'
 import { getHistoryRecords } from '../../api/hair.js'
 import { API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
-import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, SKETCH_STYLES, DRAMA_TEMPLATES } from '../../utils/drama.js'
+import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, SKETCH_STYLES } from '../../utils/drama.js'
 
 const app = getApp()
 
@@ -19,6 +19,10 @@ Page({
     dramaVideoUrl: '',
     dramaRecordId: null,
     dramaKind: '',
+    // DRAMA_LIBRARY_V1 历史图短剧剧情仓库弹层（共用组件 drama-picker）
+    showDramaPicker: false,
+    dramaPickerRecordId: null,
+    dramaTemplate: 'ceo',
     page: 1,
     pageSize: 20,
     hasMore: true,
@@ -606,21 +610,35 @@ Page({
     startHairShowcase(this, httpUrl)
   },
 
-  // 结果图（融合/一键生成）做短剧 FUSION_DRAMA_V1：先选场景；发型提取走立体展示
+  // 结果图（融合/一键生成）做短剧 FUSION_DRAMA_V1 + DRAMA_LIBRARY_V1：
+  // 打开共用剧情仓库弹层（精选10/抽卡/默认/搜索），点选剧情即生成；发型提取走立体展示
   makeResultDrama(e) {
     const id = e.currentTarget.dataset.id
     const record = this.data.records.find(r => r.id === id)
     if (!record || !record.result_image_http || this.data.dramaGenerating) return
-    wx.showActionSheet({
-      itemList: DRAMA_TEMPLATES.map(s => s.label),
-      success: (res) => {
-        const template = DRAMA_TEMPLATES[res.tapIndex].value
-        let httpUrl = record.result_image_http
-        if (httpUrl.startsWith('/static/')) httpUrl = API_BASE_URL + httpUrl
-        this.setData({ dramaRecordId: id, dramaKind: 'result' })
-        startDrama(this, httpUrl, template, '')
-      }
-    })
+    this.setData({ showDramaPicker: true, dramaPickerRecordId: id })
+  },
+
+  closeDramaPicker() {
+    this.setData({ showDramaPicker: false, dramaPickerRecordId: null })
+  },
+
+  // 弹层内点击不冒泡到遮罩，避免误关
+  noopDramaPicker() {},
+
+  // 仓库点选（含搜索结果）即按原流程生成，价格预检在 startDrama 内
+  onDramaPickerSelect(e) {
+    const template = e.detail && e.detail.value
+    const id = this.data.dramaPickerRecordId
+    const record = this.data.records.find(r => r.id === id)
+    if (!template || !record || !record.result_image_http || this.data.dramaGenerating) {
+      this.closeDramaPicker()
+      return
+    }
+    let httpUrl = record.result_image_http
+    if (httpUrl.startsWith('/static/')) httpUrl = API_BASE_URL + httpUrl
+    this.setData({ showDramaPicker: false, dramaPickerRecordId: null, dramaTemplate: template, dramaRecordId: id, dramaKind: 'result' })
+    startDrama(this, httpUrl, template, '')
   },
 
   saveDramaVideo() {

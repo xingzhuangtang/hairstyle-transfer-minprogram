@@ -6,6 +6,7 @@
 import { API_BASE_URL } from './constants.js'
 import { getToken, clearAuthInfo } from './storage.js'
 import { getDeviceId } from './device.js'
+import { handlePhoneRequiredError } from './phoneGate.js'
 
 /**
  * DEACTIVATE_FIX_V1 注销账号拦截：清认证、不静默重登、只弹一次提示
@@ -127,6 +128,19 @@ function request(options) {
       success: (res) => {
         // HTTP 状态码 200
         if (res.statusCode === 200) {
+          // PHONE_GATE_V1 个别接口以 200 + success:false 返回未绑手机，同样弹窗引导
+          if (res.data && res.data.success === false && res.data.code === 'PHONE_REQUIRED') {
+            const shown = handlePhoneRequiredError({ data: res.data })
+            reject({
+              error: res.data.error || '请先绑定手机号',
+              code: 'PHONE_REQUIRED',
+              statusCode: 403,
+              data: res.data,
+              phoneRequired: true,
+              phoneRequiredShown: shown
+            })
+            return
+          }
           resolve(res.data)
         }
         // 401 未授权
@@ -191,9 +205,24 @@ function request(options) {
             })
             return
           }
+          // PHONE_GATE_V1 未绑手机号：弹窗引导去绑手机，不只 toast 报错
+          if (res.data && res.data.code === 'PHONE_REQUIRED') {
+            const shown = handlePhoneRequiredError({ data: res.data })
+            reject({
+              error: res.data.error || '请先绑定手机号',
+              code: 'PHONE_REQUIRED',
+              statusCode: 403,
+              data: res.data,
+              phoneRequired: true,
+              phoneRequiredShown: shown
+            })
+            return
+          }
           reject({
             error: (res.data && res.data.error) || t('common.noPermission'),
             code: 403,
+            // RESULT_GUARD_V1 业务 code 透传（code 保持状态码兼容旧逻辑）
+            businessCode: res.data && res.data.code,
             data: res.data
           })
         }
@@ -210,6 +239,7 @@ function request(options) {
             error: (res.data && res.data.error) || getApp().t('common.serverError'),
             detail: res.data && res.data.detail,
             code: res.statusCode,
+            businessCode: res.data && res.data.code,
             data: res.data
           })
         }
@@ -219,6 +249,9 @@ function request(options) {
           reject({
             error: res.data.error || res.data.message || t('common.requestFail'),
             code: res.statusCode,
+            // RESULT_GUARD_V1 如 RESULT_INVALID/REFERENCE_IMAGE_REQUIRED，
+            // 页面凭此全文弹窗显示未扣费文案，不被状态码吞掉
+            businessCode: res.data && res.data.code,
             data: res.data
           })
         }

@@ -7,7 +7,7 @@
 }
 
 .header {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   padding: 40rpx 30rpx 60rpx;
   text-align: center;
 }
@@ -56,7 +56,7 @@
 .loading-spinner {
   width: 60rpx; height: 60rpx;
   border: 4rpx solid #eee;
-  border-top-color: #667eea;
+  border-top-color: #f97316;
   border-radius: 50%;
   animation: spin 1s linear infinite;
   margin: 0 auto 20rpx;
@@ -71,7 +71,7 @@
 .sketch-drama-bar { width: 100%; height: 24rpx; background: #ffe0cc; border-radius: 12rpx; overflow: hidden; margin: 14rpx 0; }
 .sketch-drama-fill { height: 100%; background: linear-gradient(90deg, #ff7a18, #ff3d68); transition: width 0.5s ease; }
 .sketch-drama-text { font-size: 26rpx; color: #666; }
-.sketch-drama-video { margin-top: 20rpx; width: 100%; height: 700rpx; border-radius: 16rpx; }
+.sketch-drama-video { background: #fff7ed; margin-top: 20rpx; width: 100%; height: 700rpx; border-radius: 16rpx; }
 .sketch-drama-save { margin-top: 16rpx; background: #1AAD19; color: #fff; border-radius: 36rpx; height: 72rpx; line-height: 72rpx; font-size: 28rpx; border: none; }
 
 .history-item {
@@ -91,7 +91,7 @@
   position: relative;
   width: 100rpx; height: 100rpx;
   border-radius: 12rpx; overflow: hidden;
-  background: #f5f5f5;
+  background: #fff7ed; /* MEDIA_FIT_V1 */
 }
 .preview-item:active {
   opacity: 0.7;
@@ -127,10 +127,11 @@
   margin-bottom: 8rpx;
 }
 .service-type {
-  color: #667eea;
+  color: #f97316;
   font-size: 26rpx;
   font-weight: 500;
-  background: rgba(102, 126, 234, 0.1);
+  background: #fff7ed;
+  border: 1rpx solid #fed7aa;
   padding: 4rpx 12rpx;
   border-radius: 8rpx;
 }
@@ -175,8 +176,17 @@
 
 .load-more { text-align: center; padding: 30rpx; }
 .load-more-btn {
-  background: #fff; color: #667eea;
+  background: #fff7ed; color: #f97316;
   font-size: 28rpx; border-radius: 40rpx;
-  padding: 20rpx 80rpx; border: 2rpx solid #667eea;
+  padding: 20rpx 80rpx; border: 2rpx solid #f97316;
 }
 .load-more-btn::after { border: none; }
+
+/* DRAMA_LIBRARY_V1 短剧剧情仓库弹层（橙色，窄屏完整） */
+.drama-picker-mask { position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 999; background: rgba(0,0,0,0.45); display: flex; align-items: flex-end; }
+.drama-picker-sheet { box-sizing: border-box; width: 100%; max-height: 86vh; padding: 28rpx 24rpx 36rpx; background: #fff; border-radius: 32rpx 32rpx 0 0; }
+.drama-picker-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin-bottom: 20rpx; }
+.drama-picker-sheet-title { flex: 1; min-width: 0; font-size: 30rpx; font-weight: 600; color: #333; line-height: 1.4; }
+.drama-picker-sheet-close { flex-shrink: 0; padding: 12rpx 28rpx; font-size: 28rpx; color: #ff7a18; background: #fff7f0; border: 2rpx solid #ffb37a; border-radius: 34rpx; }
+.drama-picker-sheet-scroll { max-height: 62vh; }
+.drama-picker-sheet-tip { margin-top: 8rpx; font-size: 24rpx; color: #999; text-align: center; line-height: 1.5; }

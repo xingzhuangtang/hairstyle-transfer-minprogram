@@ -3,7 +3,7 @@ import { getUserInfo, checkBalance } from '../../api/user.js'
 import { refreshUserInfo } from '../../utils/auth.js'
 import { PRICING, API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
-import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, DRAMA_TEMPLATES } from '../../utils/drama.js'
+import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile } from '../../utils/drama.js'
 import { buildSharePath, buildShareQuery, ensureOwnReferralCode, enableShareMenu, getShareTitle, truncateShareDesc } from '../../utils/share.js'
 
 const app = getApp()
@@ -21,8 +21,8 @@ Page({
     dramaProgress: 0,
     dramaProgressMessage: '',
     dramaVideoUrl: '',
+    // DRAMA_LIBRARY_V1 剧情仓库由共用组件 drama-picker 提供，页面只持有选中 key
     dramaTemplate: 'ceo',
-    dramaTemplates: DRAMA_TEMPLATES,
     isVip: false, // 视频价格标签：会员600/普通800发丝
     showComparison: false,
     combCost: 0,
@@ -370,8 +370,10 @@ Page({
     startSketchDrama(this, httpUrl, this.data.sketchStyle)
   },
 
+  // DRAMA_LIBRARY_V1 共用组件点选（含搜索结果）后，点生成按钮生成
   selectDramaTemplate(e) {
-    this.setData({ dramaTemplate: e.currentTarget.dataset.value })
+    const value = e.detail && e.detail.value
+    if (value) this.setData({ dramaTemplate: value })
   },
 
   // 融合图做短剧 FUSION_DRAMA_V1：传原始 http 地址 + 所选场景

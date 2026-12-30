@@ -1,0 +1,63 @@
+<!-- MEDIA_FIT_V1 aspectFit完整显示 SCAN_ANALYSIS_V1 图片 + 光波扫描覆盖 + 图片下方描述面板 -->
+<view class="scan-root">
+  <view class="scan-image-wrap" style="{{imageHeight ? 'height:' + imageHeight + ';' : ''}}" bindtap="onTapImage">
+    <image wx:if="{{imageHeight}}" class="scan-image fill" src="{{src}}" mode="aspectFit" show-menu-by-longpress></image>
+    <image wx:else class="scan-image" src="{{src}}" mode="widthFix" show-menu-by-longpress></image>
+    <!-- 光波覆盖层：pointer-events none，不遮挡点图/删除操作 -->
+    <view wx:if="{{status === 'scanning' || status === 'analyzing'}}" class="scan-overlay {{type === 'hairstyle' ? 'red' : 'blue'}}">
+      <view class="scan-wave"></view>
+      <view class="scan-wave delay"></view>
+      <view class="scan-status-pill">{{status === 'scanning' ? labels.scanning : labels.analyzing}}</view>
+    </view>
+    <image class="scan-delete" src="/images/icons/close.png" catchtap="onDelete"></image>
+  </view>
+
+  <view class="scan-panel {{type === 'hairstyle' ? 'red' : 'blue'}}">
+    <view class="scan-head">
+      <text class="scan-title">{{labels.title}}</text>
+      <text class="scan-free">{{labels.freeNote}}</text>
+    </view>
+
+    <view wx:if="{{status === 'scanning' || status === 'analyzing'}}" class="scan-hint">
+      {{status === 'scanning' ? labels.scanning : labels.analyzing}}
+    </view>
+
+    <view wx:elif="{{status === 'error'}}">
+      <view class="scan-error">{{errorText}}</view>
+      <button class="scan-btn" catchtap="onRetryTap">{{labels.retry}}</button>
+    </view>
+
+    <view wx:elif="{{status === 'done'}}">
+      <view class="scan-short">{{shortText}}</view>
+      <view class="scan-actions">
+        <button class="scan-btn" catchtap="onListenTap">
+          {{ttsState === 'loading' ? labels.ttsLoading : (ttsEnabled ? labels.stopListen : labels.listen)}}
+        </button>
+        <button wx:if="{{fieldRows.length || unknownsText || confidenceText}}" class="scan-btn ghost" catchtap="onToggleExpand">
+          {{expanded ? labels.collapse : labels.expand}}
+        </button>
+      </view>
+      <view wx:if="{{ttsMsg}}" class="scan-tts-msg">{{ttsMsg}}</view>
+      <view wx:if="{{expanded}}" class="scan-details">
+        <view wx:for="{{fieldRows}}" wx:key="label" class="scan-field">
+          <text class="scan-field-label">{{item.label}}</text>
+          <text class="scan-field-value">{{item.value}}</text>
+        </view>
+        <view wx:if="{{confidenceText}}" class="scan-field">
+          <text class="scan-field-label">{{labels.confidence}}</text>
+          <text class="scan-field-value">{{confidenceText}}</text>
+        </view>
+        <view wx:if="{{unknownsText}}" class="scan-field">
+          <text class="scan-field-label">{{labels.unknowns}}</text>
+          <text class="scan-field-value">{{unknownsText}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view wx:else>
+      <button class="scan-btn" catchtap="onStartTap">{{labels.start}}</button>
+    </view>
+
+    <view class="scan-privacy">{{privacyNotice || labels.privacy}}</view>
+  </view>
+</view>

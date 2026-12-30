@@ -52,7 +52,7 @@
 }
 
 .device-badge {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #fff;
   font-size: 22rpx;
   padding: 4rpx 12rpx;
@@ -125,7 +125,7 @@
 }
 
 .bind-first-btn {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #fff;
   font-size: 30rpx;
   padding: 16rpx 60rpx;
@@ -145,7 +145,7 @@
 }
 
 .bind-new-btn {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #fff;
   font-size: 30rpx;
   padding: 16rpx 60rpx;

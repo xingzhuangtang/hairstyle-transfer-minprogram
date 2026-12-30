@@ -1,5 +1,7 @@
 {
   "navigationBarTitleText": "发型迁移",
   "enablePullDownRefresh": false,
-  "usingComponents": {}
+  "usingComponents": {
+    "scan-analysis": "/components/scan-analysis/scan-analysis"
+  }
 }

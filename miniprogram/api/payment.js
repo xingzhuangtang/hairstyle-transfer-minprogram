@@ -21,9 +21,11 @@ export function getRechargeOrders(page = 1, page_size = 20) {
 // ==================== 微信虚拟支付（全平台）====================
 
 /**
- * 通过 wx.login 获取 code，换取 session_key（虚拟支付签名用）
+ * ENTRY_FIX_V1: 刷新服务端登录态缓存。
+ * wx.login 的 code 交给后端换 session_key 并只存服务端，
+ * 前端永不接触 session_key（不下发、不回传）。
  */
-export function getSessionKey() {
+export function refreshSessionKey() {
   return new Promise((resolve, reject) => {
     wx.login({
       success: (loginRes) => {
@@ -33,10 +35,10 @@ export function getSessionKey() {
         }
         post('/api/auth/get-session-key', { code: loginRes.code })
           .then((res) => {
-            if (res.success && res.session_key) {
-              resolve(res.session_key)
+            if (res.success && res.refreshed) {
+              resolve(true)
             } else {
-              reject(new Error(res.error || '获取 session_key 失败'))
+              reject(new Error(res.error || '登录态刷新失败，请重试'))
             }
           })
           .catch(reject)
@@ -58,15 +60,14 @@ export function getSessionKey() {
  * @param {string} orderType - 'recharge' 或 'member'
  * @param {number} amount - 金额（元）
  * @param {string} goodsKey - 虚拟商品键
- * @param {string} sessionKey - 从 wx.login 换取的 session_key
  * @param {number} env - 0=正式环境, 1=沙箱环境（开发者工具默认用沙箱）
+ * ENTRY_FIX_V1: 不回传 session_key，后端从服务端缓存取签名。
  */
-export function createVirtualPayOrder(orderType, amount, goodsKey, sessionKey, env = 0) {
+export function createVirtualPayOrder(orderType, amount, goodsKey, env = 0) {
   return post('/api/virtual-pay/create-order', {
     order_type: orderType,
     amount: amount,
     goods_key: goodsKey,
-    session_key: sessionKey,
     env: env
   })
 }
@@ -113,7 +114,7 @@ export function requestVirtualPay(payParams) {
 export default {
   getRechargeRules,
   getRechargeOrders,
-  getSessionKey,
+  refreshSessionKey,
   createVirtualPayOrder,
   getVirtualPayOrderStatus,
   requestVirtualPay

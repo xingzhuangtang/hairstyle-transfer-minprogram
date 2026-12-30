@@ -106,7 +106,7 @@
 
 .phone-action-text {
   font-size: 28rpx;
-  color: #667eea;
+  color: #f97316;
   margin-right: 16rpx;
 }
 
@@ -183,7 +183,7 @@
 
 .change-phone-modal .code-btn {
   padding: 12rpx 24rpx;
-  background-color: #667eea;
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
   border-radius: 8rpx;
   font-size: 24rpx;
@@ -226,7 +226,7 @@
 }
 
 .change-phone-modal .modal-btn.confirm {
-  background-color: #667eea;
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
 }
 
@@ -248,7 +248,7 @@
   display: flex;
   align-items: center;
   font-size: 28rpx;
-  color: #667eea;
+  color: #f97316;
 }
 
 .language-item .arrow {
@@ -267,7 +267,7 @@
   width: 100%;
   height: 88rpx;
   line-height: 88rpx;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #fff;
   font-size: 32rpx;
   font-weight: 500;

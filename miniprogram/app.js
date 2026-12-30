@@ -331,7 +331,8 @@ App({
   },
 
   /**
-   * SHARE_ATTR_V1 解析归因码：兼容 ref=xxx、scene=xxx、ref_xxx、纯码、带 query 的整串
+   * SHARE_ATTR_V2 解析归因码：兼容 ref=xxx、scene=xxx、ref_xxx、纯码、带 query 的整串
+   * 注意：推广码本身是 ref_xxxxxxxx，ref_ 是码的一部分，绝不能剥；只剥 scene_ 前缀
    */
   parseReferralCode(raw) {
     if (raw == null) return ''
@@ -343,8 +344,9 @@ App({
     if (kv) {
       text = kv[1]
       try { text = decodeURIComponent(text) } catch (e) {}
-    } else if (/^(ref|scene)[_-]/i.test(text)) {
-      text = text.replace(/^(ref|scene)[_-]/i, '')
+    } else if (/^scene[_-]/i.test(text)) {
+      // SHARE_ATTR_V2: 只剥 scene_，保留 ref_（推广码本体 ref_xxxxxxxx）
+      text = text.replace(/^scene[_-]/i, '')
     }
     text = text.trim()
     return /^[A-Za-z0-9_-]{1,64}$/.test(text) ? text : ''

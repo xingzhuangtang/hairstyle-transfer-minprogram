@@ -7,7 +7,7 @@
 }
 
 .header {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   padding: 60rpx 30rpx 40rpx;
   text-align: center;
 }
@@ -47,7 +47,7 @@
 }
 
 .tab-item.active {
-  color: #667eea;
+  color: #f97316;
   font-weight: 500;
 }
 
@@ -59,7 +59,7 @@
   transform: translateX(-50%);
   width: 50rpx;
   height: 4rpx;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   border-radius: 2rpx;
 }
 
@@ -91,7 +91,7 @@
 .big-number {
   font-size: 64rpx;
   font-weight: bold;
-  color: #667eea;
+  color: #f97316;
   text-align: center;
   padding: 20rpx 0;
 }
@@ -125,7 +125,7 @@
 }
 
 .stat-value.highlight {
-  color: #667eea;
+  color: #f97316;
 }
 
 .stat-value.money {
@@ -165,9 +165,10 @@
 
 .picker-value {
   font-size: 26rpx;
-  color: #667eea;
+  color: #f97316;
   padding: 8rpx 16rpx;
-  background-color: #f5f7ff;
+  background-color: #fff7ed;
+  border: 1rpx solid #fed7aa;
   border-radius: 8rpx;
 }
 
@@ -228,8 +229,9 @@
   font-size: 22rpx;
   padding: 4rpx 12rpx;
   border-radius: 20rpx;
-  background-color: #e6f7ff;
-  color: #1890ff;
+  background-color: #fff7ed;
+  color: #f97316;
+  border: 1rpx solid #fed7aa;
 }
 
 .customer-body {
@@ -282,7 +284,7 @@
   width: 140rpx;
   height: 72rpx;
   line-height: 72rpx;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #ff9a3d 0%, #f97316 100%);
   color: #ffffff;
   font-size: 28rpx;
   border-radius: 36rpx;
@@ -448,7 +450,7 @@
 
 .load-more-text {
   font-size: 26rpx;
-  color: #667eea;
+  color: #f97316;
 }
 
 .no-more {

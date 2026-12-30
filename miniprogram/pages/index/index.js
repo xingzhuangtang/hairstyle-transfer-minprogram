@@ -8,6 +8,7 @@ import { checkBalance } from '../../api/user.js'
 import { ensureBalance } from '../../utils/balanceCheck.js'
 import { getLocale, onLocaleChange } from '../../utils/i18n.js'
 import { buildSharePath, buildShareQuery, ensureOwnReferralCode, enableShareMenu, getShareTitle } from '../../utils/share.js'
+import { fetchAnnouncements, markAnnouncementRead } from '../../utils/announcement.js' // ANNOUNCE_V1
 
 const app = getApp()
 
@@ -54,6 +55,9 @@ Page({
     customerUrl: '',
     hairstyleHttpUrl: '',
     customerHttpUrl: '',
+    // SCAN_ANALYSIS_V1 上传完成后自动扫描（参考图红光/客户照片蓝光）
+    scanHairAuto: false,
+    scanFaceAuto: false,
     resultHttpUrl: '',
 
     // 参数
@@ -130,6 +134,8 @@ Page({
     tIndexDrawingVideoProcessing: '正在生成素描...',
     tIndexDrawingVideoNoSketch: '素描生成失败，请重试',
     // i18n picker ranges
+    announcement: null, // ANNOUNCE_V1 首页公告横幅
+    tAnnouncementTitle: '公告',
     modePickerRange: [],
     modePickerDisplay: '',
     modelVersionPickerRange: [],
@@ -147,6 +153,7 @@ Page({
   onShow() {
     this._loadI18n()
     ensureOwnReferralCode()
+    this.loadAnnouncement() // ANNOUNCE_V1
 
     setTimeout(() => {
       this.initAccountInfo()
@@ -163,6 +170,22 @@ Page({
         modeInitialized: true
       })
     }
+  },
+
+  // ANNOUNCE_V1 首页公告横幅：置顶/最新未读一条，关闭即已读
+  async loadAnnouncement() {
+    const list = await fetchAnnouncements()
+    const first = list.find(a => !a.is_read) || null
+    this.setData({ announcement: first, tAnnouncementTitle: getApp().t('announcement.title') })
+  },
+
+  goToAnnouncement() { wx.navigateTo({ url: '/pages/announcement/announcement' }) },
+
+  async closeAnnouncement() {
+    const a = this.data.announcement
+    if (a) await markAnnouncementRead(a.id)
+    this.setData({ announcement: null })
+    this.loadAnnouncement()
   },
 
   _setupLocaleListener() {
@@ -370,9 +393,10 @@ Page({
 
         console.log('图片上传成功:', { type, url: res.url, fullHttpUrl })
 
-        // 保存 HTTP URL 用于 API 调用
+        // 保存 HTTP URL 用于 API 调用；SCAN_ANALYSIS_V1 上传完成即自动扫描分析
         this.setData({
-          [httpKey]: fullHttpUrl
+          [httpKey]: fullHttpUrl,
+          [type === 'hairstyle' ? 'scanHairAuto' : 'scanFaceAuto']: true
         })
 
         // 真机显示：下载图片到本地临时文件
@@ -421,7 +445,8 @@ Page({
   deleteHairstyleImage() {
     this.setData({
       hairstyleUrl: '',
-      hairstyleHttpUrl: ''
+      hairstyleHttpUrl: '',
+      scanHairAuto: false
     })
   },
 
@@ -431,7 +456,8 @@ Page({
   deleteCustomerImage() {
     this.setData({
       customerUrl: '',
-      customerHttpUrl: ''
+      customerHttpUrl: '',
+      scanFaceAuto: false
     })
   },
 
@@ -504,6 +530,20 @@ Page({
     })
   },
 
+  // REGEN_FORCE_V1 再次生成绕过缓存：首页迁移/提取/素描没有独立的「再次生成」按钮，
+  // 用户从结果页返回后以完全相同的输入再点同一入口，即视为再次生成，
+  // 传 force_regenerate=true；首次生成或改了输入传 false，正常走缓存。
+  _regenForce(entry, fingerprint) {
+    const seen = this._genSuccessFingerprints || {}
+    return !!(seen[entry] && seen[entry][fingerprint])
+  },
+
+  _markGenSuccess(entry, fingerprint) {
+    if (!this._genSuccessFingerprints) this._genSuccessFingerprints = {}
+    if (!this._genSuccessFingerprints[entry]) this._genSuccessFingerprints[entry] = {}
+    this._genSuccessFingerprints[entry][fingerprint] = true
+  },
+
   /**
    * 仅提取发型
    */
@@ -563,10 +603,15 @@ Page({
     wx.showLoading({ title: app.t('index.sketchOptimizing') })
 
     try {
+      const sketchFingerprint = JSON.stringify({
+        result_url: this.data.resultHttpUrl || this.data.resultUrl,
+        sketch_style: this.data.sketchStyles[this.data.sketchStyleIndex].value
+      })
       const params = {
         result_url: this.data.resultHttpUrl || this.data.resultUrl,  // 优先使用 HTTP URL
         sketch_style: this.data.sketchStyles[this.data.sketchStyleIndex].value,
-        step_by_step: true  // 分步模式第 2 步
+        step_by_step: true,  // 分步模式第 2 步
+        force_regenerate: this._regenForce('sketch', sketchFingerprint) // REGEN_FORCE_V1 同图同风格再次素描绕过缓存
       }
 
       const res = await addSketch(params)
@@ -574,6 +619,7 @@ Page({
       wx.hideLoading()
 
       if (res.success) {
+        this._markGenSuccess('sketch', sketchFingerprint) // REGEN_FORCE_V1
         wx.showToast({
           title: app.t('index.sketchSuccess').replace('{cost}', res.cost),
           icon: 'success',
@@ -676,11 +722,14 @@ Page({
     })
 
     try {
+      const extractFingerprint = JSON.stringify({ image_url: this.data.hairstyleHttpUrl })
       const res = await extractHair({
-        image_url: this.data.hairstyleHttpUrl
+        image_url: this.data.hairstyleHttpUrl,
+        force_regenerate: this._regenForce('extract', extractFingerprint) // REGEN_FORCE_V1 同图再次提取绕过缓存
       })
 
       if (res.success) {
+        this._markGenSuccess('extract', extractFingerprint) // REGEN_FORCE_V1
         // 将相对路径转换为完整 URL（真机显示需要）
         const fullResultUrl = res.result_url.startsWith('/static/')
           ? API_BASE_URL + res.result_url
@@ -708,7 +757,8 @@ Page({
    * @param {boolean} enableSketch - 是否启用素描
    * @param {boolean} saveResult - 是否保存结果用于分步模式
    */
-  async callTransferAPI(enableSketch, saveResult = false) {
+  // REGEN_FORCE_V1 allowForceRegenerate=false 时（手绘视频流程）始终走缓存、不记指纹
+  async callTransferAPI(enableSketch, saveResult = false, allowForceRegenerate = true) {
     const modelVersion = this.data.modelVersionIndex === 0 ? 'v1' : 'v2'
     const fusionDegree = this.data.fusionDegree / 100
 
@@ -733,11 +783,16 @@ Page({
         params.sketch_style = currentStyle ? currentStyle.value : 'vivid'
       }
 
-      console.log('[callTransferAPI] enableSketch=', enableSketch, 'sketch_style=', params.sketch_style, 'enable_sketch=', params.enable_sketch)
+      // REGEN_FORCE_V1 同入口同输入（图/模型/融合度/素描开关与风格全同）第二次生成=再次生成，绕过缓存
+      const transferFingerprint = JSON.stringify(params)
+      params.force_regenerate = allowForceRegenerate && this._regenForce('transfer', transferFingerprint)
+
+      console.log('[callTransferAPI] enableSketch=', enableSketch, 'sketch_style=', params.sketch_style, 'enable_sketch=', params.enable_sketch, 'force_regenerate=', params.force_regenerate)
       const res = await transferHair(params)
       console.log('[callTransferAPI] 后端返回 sketch_url=', res.sketch_url, 'info=', res.info)
 
       if (res.success) {
+        if (allowForceRegenerate) this._markGenSuccess('transfer', transferFingerprint) // REGEN_FORCE_V1
         // 视频绘制模式：跳转到视频页面
         if (this._drawingVideoMode) {
           wx.hideLoading()
@@ -948,7 +1003,7 @@ Page({
         self._drawingVideoMode = true
 
         try {
-          await self.callTransferAPI(true, false)
+          await self.callTransferAPI(true, false, false) // REGEN_FORCE_V1 手绘视频流程走缓存，不算再次生成
         } catch (e) {
           wx.hideLoading()
           console.error('视频绘制流程失败:', e)

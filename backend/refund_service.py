@@ -548,6 +548,23 @@ class RefundService:
                     comb_deducted=q['deduct_comb'],
                     status='success',
                 ))
+        # MONEY_COMP_V1 扣回保存点隔离：微信退款已发起，失败不回滚
+        # 退款收尾（防重试重复退款），记待补偿到申请摘要。
+        try:
+            with db.session.begin_nested():
+                from referral_service import ReferralService
+                ReferralService().reverse_payment_commission(
+                    order.order_no, cumulative,
+                    f"refund:application:{application.id}:{refund_no}")
+        except Exception as promo_error:
+            self._merge_summary(application, {
+                'commission_reverse_pending': True,
+                'commission_reverse_error': str(promo_error)[:200],
+            })
+            logger.error(f"MONEY_COMP_V1 commission_reverse_pending "
+                         f"id={application.id} order_no={order.order_no} "
+                         f"cumulative={cumulative} error={promo_error}")
+
         db.session.add(FinancialRecord(
             user_id=user.id,
             record_type='refund',
@@ -572,6 +589,106 @@ class RefundService:
             'remaining_days': q.get('remaining_days'),
             'wechat_refund_id': refund_result.get('refund_id'),
         }
+
+
+    def manual_complete(self, application_id, admin_user_id=0):
+        """PROMO_V3 人工退款收尾：虚拟支付等无自动通道订单，管理员在
+        微信后台人工退款后点确认，系统才扣回发丝/取消会员、标记订单、
+        按累计退款额扣回推广佣金。仅 manual 状态可执行，重复点幂等；
+        金额以申请 actual_refund_amount 为准（申请时服务端核算），
+        不接受前端传金额。"""
+        from models import RefundApplication, User, ConsumptionRecord, FinancialRecord
+        application = RefundApplication.query.get(application_id)
+        if not application:
+            return {'success': False, 'error': '申请不存在'}
+        if application.status == 'approved':
+            return {'success': True, 'status': 'approved', 'already_processed': True,
+                    'actual_refund': float(application.actual_refund_amount or 0)}
+        if application.status != 'manual':
+            return {'success': False, 'error': '仅需人工处理的申请可确认人工退款'}
+        user = User.query.get(application.user_id)
+        if not user:
+            return {'success': False, 'error': '用户不存在'}
+        # 原子抢占 manual -> processing，防双击重复扣回
+        claimed = db.session.query(RefundApplication).filter(
+            RefundApplication.id == application_id,
+            RefundApplication.status == 'manual',
+        ).update({RefundApplication.status: 'processing',
+                  RefundApplication.approved_by: admin_user_id},
+                 synchronize_session=False)
+        db.session.commit()
+        if not claimed:
+            return {'success': False, 'error': '申请状态已变更，请刷新'}
+        db.session.expire_all()
+        application = RefundApplication.query.get(application_id)
+        user = User.query.get(application.user_id)
+        q = self.quote(user, application.refund_type,
+                       float(application.refund_amount or 0),
+                       order_id=application.order_id,
+                       exclude_application_id=application.id)
+        if not q['success']:
+            application.status = 'manual'
+            db.session.commit()
+            return {'success': False, 'status': 'manual', 'error': q['error']}
+        order = q['order']
+        actual = q['actual_refund']
+        refund_no = application.refund_no or f"RF{application.id:08d}"
+        user.scissor_hairs = max(0, (user.scissor_hairs or 0) - q['deduct_scissor'])
+        user.comb_hairs = max(0, (user.comb_hairs or 0) - q['deduct_comb'])
+        if application.refund_type == 'membership':
+            user.member_level = 'normal'
+            user.member_expire_at = None
+        cumulative = round(q['already_refunded'] + actual, 2)
+        order.refund_amount = cumulative
+        order.refunded_at = datetime.now()
+        if hasattr(order, 'refund_no'):
+            order.refund_no = refund_no
+        if cumulative >= float(order.amount) - 0.005:
+            order.payment_status = 'refunded'
+        application.status = 'approved'
+        application.order_id = q['order_id']
+        application.order_no = q['order_no']
+        application.actual_refund_amount = actual
+        application.hairs_deducted = q['deduct_scissor'] + q['deduct_comb']
+        application.refund_no = refund_no
+        application.approved_by = admin_user_id
+        application.approved_at = datetime.now()
+        self._merge_summary(application, {'manual_completed': True})
+        deducted = q['deduct_scissor'] + q['deduct_comb']
+        if deducted > 0 and not ConsumptionRecord.query.filter_by(
+                user_id=user.id, task_id=f'refund_{application.id}',
+                service_type='combined').first():
+            db.session.add(ConsumptionRecord(
+                user_id=user.id, task_id=f'refund_{application.id}',
+                service_type='combined', hairs_consumed=deducted,
+                scissor_deducted=q['deduct_scissor'],
+                comb_deducted=q['deduct_comb'], status='success'))
+        # MONEY_COMP_V1 人工退款已在微信后台完成，扣回失败不回滚收尾，记待补偿。
+        try:
+            with db.session.begin_nested():
+                from referral_service import ReferralService
+                ReferralService().reverse_payment_commission(
+                    order.order_no, cumulative,
+                    f"refund:application:{application.id}:{refund_no}")
+        except Exception as promo_error:
+            self._merge_summary(application, {
+                'commission_reverse_pending': True,
+                'commission_reverse_error': str(promo_error)[:200],
+            })
+            logger.error(f"MONEY_COMP_V1 commission_reverse_pending "
+                         f"id={application_id} order_no={order.order_no} "
+                         f"cumulative={cumulative} error={promo_error}")
+        db.session.add(FinancialRecord(
+            user_id=user.id, record_type='refund', amount=-actual,
+            description=f'人工退款 (申请#{application.id}, {refund_no})',
+            payment_method=order.payment_method, related_id=application.id,
+            related_type='refund_application', hairs_changed=deducted,
+            status='success'))
+        db.session.commit()
+        logger.info(f"[PROMO_V3] 人工退款收尾完成 id={application.id} "
+                    f"order_no={order.order_no} actual={actual} cumulative={cumulative}")
+        return {'success': True, 'status': 'approved', 'refund_no': refund_no,
+                'actual_refund': actual}
 
     @staticmethod
     def _merge_summary(application, patch):

@@ -187,6 +187,19 @@ class AccountService:
             user.member_level = 'normal'
             user.member_expire_at = None
 
+            # HAIR_PREF_V1: 注销连带删发型偏好行；建表 DDL 未执行时
+            # 用 savepoint 跳过并打日志，不阻断注销本身
+            try:
+                from models import UserHairstylePreference
+                with db.session.begin_nested():
+                    _pref_deleted = UserHairstylePreference.query.filter_by(
+                        user_id=user.id).delete(synchronize_session=False)
+                print(f"HAIR_PREF_V1 deactivate deleted prefs "
+                      f"user_id={user.id} count={_pref_deleted}")
+            except Exception as _pref_err:
+                print(f"HAIR_PREF_V1 deactivate skip prefs "
+                      f"user_id={user.id} error={_pref_err}")
+
             db.session.commit()
 
             print(f"DEACTIVATE_FIX_V1 ✅ 账户注销成功：user_id={user.id}, "

@@ -6,11 +6,59 @@
 """
 
 import os
+import re
 import logging
 import logging.handlers
 import json
 from datetime import datetime
 from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
+
+
+
+# ENTRY_FIX_V1: 日志脱敏兜底。print 直打点已逐个清理，此过滤器再兜住
+# 所有 logging 输出（第三方库/异常消息里夹带的凭据也不落盘）。
+_REDACT_PATTERNS = [
+    # Authorization 头整段（含 Bearer JWT）
+    (re.compile(r"(?i)(authorization['\"\s]*[:=]['\"\s]*)(?:bearer\s+)?[^'\",\s}]+"),
+     r"\1***"),
+    # 裸 JWT（三段 base64url）
+    (re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), "***JWT***"),
+    # 密钥类字段值
+    (re.compile(r"(?i)((?:session_key|secret|password|passwd|api[_-]?key|"
+                r"access[_-]?token|refresh[_-]?token|app[_-]?key|"
+                r"private[_-]?key|token)['\"\s]*[:=]['\"\s]*)[^'\",\s}]+"),
+     r"\1***"),
+    # 短信验证码明文（验证码: 123456 / code=123456 / input= / cached=）
+    (re.compile(r"(验证码\s*[:：]?\s*)\d{6}\b"), r"\1***"),
+    (re.compile(r"(?i)((?:verification[_-]?code|input|cached|code)\s*[:=]\s*)\d{6}\b"),
+     r"\1***"),
+    # 手机号原文 -> 前3后4
+    (re.compile(r"\b(1[3-9]\d)\d{4}(\d{4})\b"), r"\1****\2"),
+]
+
+
+def redact_sensitive(text):
+    """ENTRY_FIX_V1: 脱敏一段日志文本（凭据/验证码/手机号）。"""
+    result = str(text)
+    for pattern, replacement in _REDACT_PATTERNS:
+        result = pattern.sub(replacement, result)
+    return result
+
+
+class SensitiveDataFilter(logging.Filter):
+    """ENTRY_FIX_V1: 所有 handler 共用的脱敏过滤器。"""
+
+    def filter(self, record):
+        try:
+            record.msg = redact_sensitive(record.getMessage())
+            record.args = ()
+            if record.exc_info:
+                # 异常文本同样脱敏，formatter 会优先用 exc_text
+                record.exc_text = redact_sensitive(
+                    logging.Formatter().formatException(record.exc_info))
+        except Exception:
+            pass
+        return True
 
 
 class JSONFormatter(logging.Formatter):
@@ -181,6 +229,15 @@ def setup_logging(app=None, env="development"):
     performance_logger.addHandler(performance_handler)
     performance_logger.setLevel(logging.INFO)
     performance_logger.propagate = False
+
+    # ENTRY_FIX_V1: 给上面全部 handler 挂脱敏过滤器（含 access/security/
+    # performance 专用 logger），凭据不落盘。
+    _redact_filter = SensitiveDataFilter()
+    for _logger in (root_logger, access_logger, security_logger,
+                    performance_logger):
+        for _handler in _logger.handlers:
+            _handler.addFilter(_redact_filter)
+    print("ENTRY_FIX_V1 log_redaction_enabled")
 
     # 8. 第三方库日志级别控制
     logging.getLogger("werkzeug").setLevel(logging.WARNING)

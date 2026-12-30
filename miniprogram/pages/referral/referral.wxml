@@ -3,11 +3,17 @@
   <view class="section-title">{{tReferralTitle}}</view>
 
   <view class="tip-text">{{tReferralTipText}}</view>
+  <view class="card">
+    <view class="card-title">{{tReferralRuleTitle}}<text wx:if="{{isBarberShop}}"> · {{tReferralShopBadge}}</text></view>
+    <view class="feature-desc">{{tReferralRule1}}</view>
+    <view class="feature-desc">{{tReferralRule2}}</view>
+    <view class="feature-desc">{{tReferralRule3}}</view>
+  </view>
 
   <view class="card qrcode-card">
     <view class="card-title">{{tReferralQrcodeCardTitle}}</view>
     <view wx:if="{{qrcodeUrl}}" class="qrcode-container">
-      <image class="qrcode" src="{{qrcodeLocalPath || qrcodeProxyUrl || qrcodeUrl}}" mode="aspectFit" show-menu-by-longpress bindtap="previewQrcode" />
+      <image class="qrcode" src="{{qrcodeLocalPath || qrcodeProxyUrl || qrcodeUrl}}" mode="aspectFit" show-menu-by-longpress bindtap="previewQrcode" binderror="onQrcodeImageError" />
     </view>
     <view wx:else class="qrcode-placeholder" bindtap="loadQrcode">
       <text class="placeholder-text">{{tReferralLoadQrcodeHint}}</text>
@@ -28,7 +34,7 @@
     </view>
     <view class="progress-bar">
       <view class="progress-fill" style="width: {{progress}}%"></view>
-      <text class="progress-text">¥{{balance}} / ¥10</text>
+      <text class="progress-text">¥{{balance}} / ¥{{minThreshold}}</text>
     </view>
     <view class="piggy-stats">
       <text>{{tReferralTotalEarnings}}¥{{totalEarnings}}</text>
@@ -73,7 +79,7 @@
     <view wx:if="{{commissionHistory.length > 0}}" class="commission-list">
       <view class="commission-item" wx:for="{{commissionHistory}}" wx:key="index">
         <view class="commission-left">
-          <text class="commission-amount">+¥{{item.amount}}</text>
+          <text class="commission-amount">{{item.amountText}}</text>
           <text class="commission-reason">{{item.reason}}</text>
           <text class="commission-time">{{item.formattedTime}}</text>
         </view>

@@ -1,14 +1,22 @@
-<!--pages/about/about.wxml-->
+<!--pages/about/about.wxml ABOUT_V2-->
 <view class="about-container">
-  <view class="about-content">
-    <image class="app-logo" src="/images/icons/app-logo.png" mode="aspectFit"></image>
-    <text class="app-name">{{tAppName}}</text>
+  <view class="about-head">
+    <image class="app-logo" src="/images/icons/robot.png" mode="aspectFit"></image>
+    <text class="app-name">{{t.appName}}</text>
     <text class="app-version">{{version}}</text>
-    <text class="app-delta">{{tDeltaLabel}}= {{delta}}</text>
-    <text class="app-desc">{{tAppDesc}}</text>
-    <view class="powered-by-group">
-      <text class="powered-by">{{tPoweredByQoder}}</text>
-      <text class="powered-by">{{tPoweredByClaude}}</text>
-    </view>
+    <text class="app-intro">{{t.intro}}</text>
   </view>
+  <view class="about-card">
+    <text class="about-card-title">{{t.featuresTitle}}</text>
+    <text class="about-item">{{t.feature1}}</text>
+    <text class="about-item">{{t.feature2}}</text>
+    <text class="about-item">{{t.feature3}}</text>
+    <text class="about-item">{{t.feature4}}</text>
+    <text class="about-item">{{t.feature5}}</text>
+  </view>
+  <view class="about-card">
+    <text class="about-card-title">{{t.barberTitle}}</text>
+    <text class="about-item">{{t.barber}}</text>
+  </view>
+  <text class="about-notice">{{t.notice}}</text>
 </view>

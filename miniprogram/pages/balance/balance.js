@@ -1,8 +1,10 @@
 // pages/balance/balance.js
 import { getUserInfo } from '../../api/user.js'
-import { createVirtualPayOrder, getVirtualPayOrderStatus, requestVirtualPay, getSessionKey, notifyVirtualPaySuccess } from '../../api/payment.js'
+import { createVirtualPayOrder, getVirtualPayOrderStatus, requestVirtualPay, refreshSessionKey, notifyVirtualPaySuccess } from '../../api/payment.js'
 import { getVirtualGoodsKey } from '../../utils/platform.js'
 import { onLocaleChange } from '../../utils/i18n.js'
+import { refreshUserInfo } from '../../utils/auth.js'
+import { ensurePhoneBound } from '../../utils/phoneGate.js'
 
 const app = getApp()
 
@@ -172,12 +174,22 @@ Page({
       return
     }
 
+    // PHONE_GATE_V1 充值前查手机号（刷新最新状态；开发者/实验豁免），未绑弹窗引导
+    try {
+      const r = await refreshUserInfo()
+      if (!ensurePhoneBound(r && r.success ? r.user : undefined)) return
+    } catch (e) {
+      if (!ensurePhoneBound()) return
+    }
+
     try {
       wx.showLoading({ title: this.data.tBalanceCreatingOrder })
       await this.handleVirtualPay(amount)
     } catch (e) {
       console.error('创建订单失败:', e)
       wx.hideLoading()
+      // PHONE_GATE_V1 后端 PHONE_REQUIRED 已弹窗引导，不再叠 toast
+      if (e && e.phoneRequiredShown) return
       wx.showToast({
         title: e.error || e.message || this.data.tBalanceCreateOrderFail,
         icon: 'none'
@@ -201,8 +213,9 @@ Page({
     // 开发者工具使用沙箱环境（env=1），真机使用正式环境（env=0）
     const env = require('../../utils/platform.js').isDevTools() ? 1 : 0
 
-    const sessionKey = await getSessionKey()
-    const orderRes = await createVirtualPayOrder('recharge', amount, goodsKey, sessionKey, env)
+    // ENTRY_FIX_V1: 先刷新服务端登录态缓存，下单不回传 session_key
+    await refreshSessionKey()
+    const orderRes = await createVirtualPayOrder('recharge', amount, goodsKey, env)
 
     if (!orderRes.success) {
       throw new Error(orderRes.error || app.t('balance.createOrderFail'))

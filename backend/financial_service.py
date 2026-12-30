@@ -12,7 +12,7 @@ class FinancialService:
     """财务流水记录服务"""
 
     @staticmethod
-    def record_recharge(user_id, amount, payment_method, scissor_hairs, comb_hairs, order_no, status='success', grant_marker=None):
+    def record_recharge(user_id, amount, payment_method, scissor_hairs, comb_hairs, order_no, status='success', grant_marker=None, commit=True):
         """记录充值流水"""
         total_hairs = scissor_hairs + comb_hairs
         record = FinancialRecord(
@@ -26,11 +26,12 @@ class FinancialService:
             status=status
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return record
 
     @staticmethod
-    def record_member_purchase(user_id, amount, payment_method, bonus_hairs, order_no, status='success', grant_marker=None):
+    def record_member_purchase(user_id, amount, payment_method, bonus_hairs, order_no, status='success', grant_marker=None, commit=True):
         """记录会员购买/续费流水"""
         record = FinancialRecord(
             user_id=user_id,
@@ -43,30 +44,32 @@ class FinancialService:
             status=status
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return record
 
     @staticmethod
-    def record_refund(user_id, refund_amount, refund_type, related_id, status='success'):
+    def record_refund(user_id, refund_amount, refund_type, related_id, status='success', commit=True, related_type='refund_application', description_suffix=''):
         """记录退款流水"""
         refund_type_text = '充值退款' if refund_type == 'recharge' else '会员退款'
         record = FinancialRecord(
             user_id=user_id,
             record_type='refund',
             amount=-refund_amount,  # 负数表示支出（对用户而言是退回）
-            description=f'{refund_type_text} -¥{refund_amount}（原路退回）',
+            description=f'{refund_type_text} -¥{refund_amount}（原路退回）{description_suffix}',
             payment_method=None,
-            related_type='refund_application',
+            related_type=related_type,
             related_id=related_id,
             hairs_changed=None,
             status=status
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return record
 
     @staticmethod
-    def record_commission(user_id, amount, referee_id, referral_id, status='success'):
+    def record_commission(user_id, amount, referee_id, referral_id, status='success', commit=True):
         """记录推广佣金流水"""
         record = FinancialRecord(
             user_id=user_id,
@@ -80,11 +83,12 @@ class FinancialService:
             status=status
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return record
 
     @staticmethod
-    def record_withdrawal(user_id, amount, withdrawal_id, status='pending'):
+    def record_withdrawal(user_id, amount, withdrawal_id, status='pending', commit=True):
         """记录提现流水"""
         record = FinancialRecord(
             user_id=user_id,
@@ -98,11 +102,12 @@ class FinancialService:
             status=status
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return record
 
     @staticmethod
-    def record_cash_consumption(user_id, cash_spent, hairs_received, related_id=None):
+    def record_cash_consumption(user_id, cash_spent, hairs_received, related_id=None, commit=True):
         """记录本地消费（存钱罐余额购买发丝）流水"""
         record = FinancialRecord(
             user_id=user_id,
@@ -116,7 +121,8 @@ class FinancialService:
             status='success'
         )
         db.session.add(record)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return record
 
     @staticmethod

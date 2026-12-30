@@ -5,9 +5,11 @@
 处理会员购买、到期提醒、自动降级等
 """
 
+import os
 from datetime import datetime, timedelta
 from models import db, User, MemberOrder, MemberReminder
 from config import MEMBER_CONFIG
+from secure_download import safe_remove_within, safe_static_path  # SEC_FILE_V1
 
 
 class MemberService:
@@ -228,18 +230,15 @@ class MemberService:
                         # TODO: 实现 OSS 文件删除
                         return
             
-            # 如果是本地文件路径
-            if image_url.startswith('/static/') or image_url.startswith('static/'):
-                from config import get_config
-                config = get_config()
-                
-                # 获取静态文件目录
-                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                file_path = os.path.join(base_dir, image_url.lstrip('/'))
-                
-                if os.path.exists(file_path):
-                    os.remove(file_path)
-                    print(f"  [本地] 已删除: {file_path}")
+            # SEC_FILE_V1 本地文件：/static/ 路径或本站全地址，
+            # realpath containment 后才删，../ 穿越一律不删
+            _backend_dir = os.path.dirname(os.path.abspath(__file__))
+            for _root in (_backend_dir, os.path.dirname(_backend_dir)):
+                _file_path = safe_static_path(_root, image_url)
+                if _file_path and safe_remove_within(
+                        _file_path, os.path.join(_root, 'static')):
+                    print(f"  [本地] 已删除: {_file_path}")
+                    break
             
         except Exception as e:
             print(f"  ⚠️ 删除文件失败: {image_url}, 错误: {e}")

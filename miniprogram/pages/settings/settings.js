@@ -50,11 +50,8 @@ Page({
     tSettingsSendFail: '',
     tSettingsModifySuccess: '',
     tSettingsPhoneSame: '',
-    tSettingsMergeTitle: '',
-    tSettingsMergeContent: '',
-    tSettingsMergeBtn: '',
-    tSettingsMergeSuccess: '',
-    tSettingsMergeFail: '',
+    tSettingsPhoneAlreadyBoundTitle: '',
+    tSettingsPhoneAlreadyBoundContent: '',
     tSettingsOpFail: '',
     tLocaleChangedZh: '',
     tLocaleChangedEn: '',
@@ -71,7 +68,9 @@ Page({
     tSettingsProfileTip: ''
   },
 
-  onLoad() {
+  onLoad(options) {
+    // PHONE_GATE_V1 钱功能引导跳来时自动打开绑手机弹窗
+    this._bindPhoneRequested = !!(options && options.bindPhone === '1')
     this.initLocale()
     app.setNavTitle(this, 'settings.title')
     this.loadUserInfo()
@@ -142,11 +141,8 @@ Page({
       tSettingsSendFail: t('common.sendFail'),
       tSettingsModifySuccess: t('common.saveSuccess'),
       tSettingsPhoneSame: t('settings.phoneSame'),
-      tSettingsMergeTitle: t('login.mergeTip'),
-      tSettingsMergeContent: t('login.mergeContent'),
-      tSettingsMergeBtn: t('common.merge'),
-      tSettingsMergeSuccess: t('login.mergeSuccess'),
-      tSettingsMergeFail: t('login.mergeFail'),
+      tSettingsPhoneAlreadyBoundTitle: t('login.phoneAlreadyBoundTitle'),
+      tSettingsPhoneAlreadyBoundContent: t('login.phoneAlreadyBoundContent'),
       tSettingsOpFail: t('common.fail'),
       tLocaleChangedZh: '语言已切换为中文',
       tLocaleChangedEn: 'Language switched to English',
@@ -217,6 +213,13 @@ Page({
           dbUserId: user.id || '',
           phone: user.phone || ''
         })
+        this._phoneUserType = user.user_type || ''
+        this._applyPhoneModalText()
+        // PHONE_GATE_V1 引导跳来且未绑：直接打开绑手机弹窗（已绑不打扰）
+        if (this._bindPhoneRequested && !user.phone) {
+          this._bindPhoneRequested = false
+          this.onChangePhone()
+        }
       }
     } catch (e) {
       console.error('加载用户信息失败:', e)
@@ -379,10 +382,29 @@ Page({
     }
   },
 
+  // PHONE_GATE_V1 未绑时弹窗文案说绑定（游客完成注册送 264 发丝），已绑才是修改
+  _applyPhoneModalText() {
+    const t = (key) => app.t(key)
+    if (this.data.phone) {
+      this.setData({
+        tSettingsChangePhone: t('settings.changePhone'),
+        tSettingsChangePhoneDesc: t('settings.changePhoneDesc')
+      })
+    } else {
+      this.setData({
+        tSettingsChangePhone: t('login.bindPhone'),
+        tSettingsChangePhoneDesc: this._phoneUserType === 'guest'
+          ? t('login.phoneRequiredContentBonus').replace('{hairs}', '264')
+          : t('login.phoneRequiredContent')
+      })
+    }
+  },
+
   /**
    * 点击修改手机号
    */
   onChangePhone() {
+    this._applyPhoneModalText()
     this.setData({
       showChangePhoneModal: true,
       changePhone: '',
@@ -491,39 +513,41 @@ Page({
       })
 
       if (res.success) {
-        wx.showToast({ title: this.data.tSettingsModifySuccess, icon: 'success' })
+        // PHONE_GATE_V1 首次绑定完成注册的 264 发丝到账要让用户看见
+        wx.showToast({
+          title: res.register_bonus > 0
+            ? app.t('login.registerBonusToast').replace('{hairs}', String(res.register_bonus))
+            : this.data.tSettingsModifySuccess,
+          icon: 'success',
+          duration: res.register_bonus > 0 ? 2500 : 1500
+        })
         await this.loadUserInfo()
         this.onCloseChangePhoneModal()
+      } else if (res.code === 'PHONE_ALREADY_BOUND' || res.code === 'MERGE_CONFIRM_REQUIRED' ||
+          (res.error && typeof res.error === 'string' && (res.error.includes('已被绑定') || res.error.includes('已绑定其他账号')))) {
+        // PHONE_ONE_ACCOUNT_V1: 一个手机号一个账号，占用直接拒绝，不提供合并入口
+        wx.showModal({
+          title: this.data.tSettingsPhoneAlreadyBoundTitle,
+          content: this.data.tSettingsPhoneAlreadyBoundContent,
+          confirmText: this.data.tCommonConfirm,
+          showCancel: false
+        })
       } else {
-        if (res.error && res.error.includes('已被绑定')) {
-          wx.showModal({
-            title: this.data.tSettingsMergeTitle,
-            content: this.data.tSettingsMergeContent,
-            confirmText: this.data.tSettingsMergeBtn,
-            cancelText: this.data.tCommonCancel,
-            success: async (modalRes) => {
-              if (modalRes.confirm) {
-                const mergeRes = await post('/api/auth/merge-account', {
-                  phone: phone,
-                  code: code
-                })
-                if (mergeRes.success) {
-                  wx.showToast({ title: this.data.tSettingsMergeSuccess, icon: 'success' })
-                  await this.loadUserInfo()
-                  this.onCloseChangePhoneModal()
-                } else {
-                  const errMsg = (typeof mergeRes.error === 'object') ? (mergeRes.error.error || mergeRes.error.message || this.data.tSettingsMergeFail) : mergeRes.error
-                  wx.showToast({ title: errMsg || this.data.tSettingsMergeFail, icon: 'none' })
-                }
-              }
-            }
-          })
-        } else {
-          const errMsg = (typeof res.error === 'object') ? (res.error.error || res.error.message || this.data.tSettingsOpFail) : res.error
-          wx.showToast({ title: errMsg || this.data.tSettingsOpFail, icon: 'none' })
-        }
+        const errMsg = (typeof res.error === 'object') ? (res.error.error || res.error.message || this.data.tSettingsOpFail) : res.error
+        wx.showToast({ title: errMsg || this.data.tSettingsOpFail, icon: 'none' })
       }
     } catch (e) {
+      // PHONE_ONE_ACCOUNT_V1: 字符串错误码在 e.data.code（e.code 是数字状态码），占用直接拒绝
+      const errCode = (e && e.data && e.data.code) || (e && typeof e.code === 'string' ? e.code : null)
+      if (errCode === 'PHONE_ALREADY_BOUND' || errCode === 'MERGE_CONFIRM_REQUIRED') {
+        wx.showModal({
+          title: this.data.tSettingsPhoneAlreadyBoundTitle,
+          content: this.data.tSettingsPhoneAlreadyBoundContent,
+          confirmText: this.data.tCommonConfirm,
+          showCancel: false
+        })
+        return
+      }
       const errMsg = (typeof e === 'object') ? (e.error || e.message || this.data.tSettingsOpFail) : e
       wx.showToast({ title: errMsg, icon: 'none' })
     } finally {

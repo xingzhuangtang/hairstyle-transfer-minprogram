@@ -1,4 +1,6 @@
 {
   "navigationBarTitleText": "处理结果",
-  "usingComponents": {}
+  "usingComponents": {
+    "drama-picker": "/components/drama-picker/drama-picker"
+  }
 }

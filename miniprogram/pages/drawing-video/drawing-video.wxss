@@ -1,6 +1,6 @@
 .dv-container {
   min-height: 100vh;
-  background: #f8f8f8;
+  background: #fff7ed;
   padding: 20rpx;
 }
 
@@ -38,7 +38,7 @@
 .dv-transition-video {
   width: 100%;
   height: 100%;
-  background: #000;
+  background: #fff7ed; /* MEDIA_FIT_V1 */
 }
 
 .dv-video-overlay {
@@ -76,8 +76,8 @@
 .dv-spinner {
   width: 60rpx;
   height: 60rpx;
-  border: 4rpx solid #e0e0e0;
-  border-top-color: #667eea;
+  border: 4rpx solid #fed7aa;
+  border-top-color: #f97316;
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }
@@ -89,14 +89,14 @@
 .dv-generating-text {
   margin-top: 20rpx;
   font-size: 32rpx;
-  color: #333;
+  color: #7c2d12;
   font-weight: bold;
 }
 
 .dv-generating-sub {
   margin-top: 10rpx;
   font-size: 24rpx;
-  color: #999;
+  color: #8a6d5c;
 }
 
 /* 结果区域 */
@@ -120,7 +120,9 @@
 
 .dv-comparison-item {
   flex: 1;
-  background: #fff;
+  background: #fff3e6;
+  border: 2rpx solid #fed7aa;
+  box-sizing: border-box;
   border-radius: 16rpx;
   padding: 16rpx;
   display: flex;
@@ -130,7 +132,7 @@
 
 .dv-label {
   font-size: 26rpx;
-  color: #666;
+  color: #ea580c;
   margin-bottom: 12rpx;
   font-weight: bold;
 }
@@ -141,6 +143,7 @@
 }
 
 .dv-video {
+  background: #fff7ed;
   width: 100%;
   border-radius: 12rpx;
   aspect-ratio: 1;
@@ -186,7 +189,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f5f5f5;
+  background: #fff7ed;
+  border: 2rpx solid #fed7aa;
+  box-sizing: border-box;
   border-radius: 12rpx;
   overflow: hidden;
 }
@@ -221,7 +226,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f5f5f5;
+  background: #fff7ed;
+  border: 2rpx solid #fed7aa;
+  box-sizing: border-box;
   border-radius: 12rpx;
   overflow: hidden;
 }
@@ -267,7 +274,7 @@
 
 .dv-brush-stripe {
   flex: 1;
-  background: #f5f5f5;
+  background: #fff7ed;
   transform: scaleX(1);
   transform-origin: left;
 }
@@ -332,18 +339,20 @@
   justify-content: space-between;
   padding: 24rpx 20rpx;
   margin-top: 20rpx;
-  background: #fff;
+  background: #fff3e6;
+  border: 2rpx solid #fed7aa;
+  box-sizing: border-box;
   border-radius: 12rpx;
 }
 
 .dv-cost-text,
 .dv-remaining {
   font-size: 26rpx;
-  color: #666;
+  color: #8a6d5c;
 }
 
 .dv-remaining {
-  color: #667eea;
+  color: #ea580c;
   font-weight: bold;
 }
 
@@ -351,13 +360,15 @@
 .dv-style-selector {
   margin-top: 20rpx;
   padding: 24rpx 20rpx;
-  background: #fff;
+  background: #fff3e6;
+  border: 2rpx solid #fed7aa;
+  box-sizing: border-box;
   border-radius: 12rpx;
 }
 
 .dv-style-label {
   font-size: 28rpx;
-  color: #333;
+  color: #7c2d12;
   font-weight: bold;
   margin-bottom: 16rpx;
   display: block;
@@ -374,16 +385,19 @@
   flex: 1;
   min-width: 140rpx;
   padding: 16rpx 24rpx;
-  background: #f5f5f5;
+  background: #fff7ed;
+  border: 2rpx solid #fdba74;
+  box-sizing: border-box;
   border-radius: 8rpx;
   text-align: center;
   font-size: 26rpx;
-  color: #666;
+  color: #ea580c;
   transition: all 0.3s;
 }
 
 .dv-style-option.active {
-  background: linear-gradient(135deg, #667eea, #764ba2);
+  background: linear-gradient(135deg, #ff9a3d, #f97316);
+  border-color: #f97316;
   color: #fff;
   font-weight: bold;
 }
@@ -396,7 +410,7 @@
   width: 100%;
   height: 80rpx;
   line-height: 80rpx;
-  background: linear-gradient(135deg, #667eea, #764ba2);
+  background: linear-gradient(135deg, #ff9a3d, #f97316);
   color: #fff;
   border-radius: 12rpx;
   font-size: 28rpx;
@@ -423,15 +437,17 @@
   border-radius: 12rpx;
   font-size: 28rpx;
   text-align: center;
+  box-sizing: border-box;
 }
 
 .dv-btn.secondary {
-  background: #f0f0f0;
-  color: #333;
+  background: #fff7ed;
+  border: 2rpx solid #fdba74;
+  color: #ea580c;
 }
 
 .dv-btn.primary {
-  background: linear-gradient(135deg, #667eea, #764ba2);
+  background: linear-gradient(135deg, #ff9a3d, #f97316);
   color: #fff;
 }
 

@@ -1,5 +1,7 @@
 // pages/customer-admin/customer-admin.js
 import { getDashboard, getCustomers, searchByPhone, getTodayStats } from '../../api/customer.js'
+import { API_BASE_URL } from '../../utils/constants.js'
+import { getToken } from '../../utils/storage.js'
 import { onLocaleChange } from '../../utils/i18n.js'
 
 const app = getApp()
@@ -389,6 +391,40 @@ Page({
       lastActiveText: this._formatRelativeTime(u.last_active_at || u.updated_at),
       recentConsumptions,
       recentRecharges
+    }
+  },
+
+  // PROMO_V3 管理员开通/关闭理发师店家渠道（精准查询详情里操作）
+  async onToggleBarberShop() {
+    const target = this.data.searchResult
+    if (!target || !target.id) return
+    const enabled = !target.is_barber_shop
+    const res = await new Promise(resolve => wx.showModal({
+      title: enabled ? '开通店家渠道' : '关闭店家渠道',
+      content: enabled
+        ? '开通后该客户用专属码推广，客户实付得5%佣金，累计满100元可提现。确认开通？'
+        : '关闭后恢复普通推广者规则（满10元可提现），已发佣金不回收。确认关闭？',
+      success: resolve
+    }))
+    if (!res.confirm) return
+    try {
+      const data = await new Promise((resolve, reject) => {
+        wx.request({
+          url: `${API_BASE_URL}/api/admin/referral/barber-shop`,
+          method: 'POST',
+          data: { user_id: target.id, enabled },
+          header: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${getToken()}` },
+          success: (r) => {
+            if (r.statusCode === 200 && r.data.success) resolve(r.data)
+            else reject(new Error((r.data && r.data.error) || '操作失败'))
+          },
+          fail: () => reject(new Error('网络失败'))
+        })
+      })
+      this.setData({ 'searchResult.is_barber_shop': data.is_barber_shop })
+      wx.showToast({ title: enabled ? '店家渠道已开通' : '店家渠道已关闭', icon: 'success' })
+    } catch (e) {
+      wx.showToast({ title: e.message || '操作失败', icon: 'none' })
     }
   },
 

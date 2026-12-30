@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 监控面板 API 蓝图
-所有接口仅开发者可访问
+所有接口仅管理员可访问（ACCOUNT_ISOLATION_V1）
 """
 
 from flask import Blueprint, jsonify, request
@@ -10,19 +10,22 @@ from flask import Blueprint, jsonify, request
 monitor_bp = Blueprint('self_healing_monitor', __name__, url_prefix='/api/dev/monitor')
 
 
-def _init_api(app, alert_manager, collector, db, is_developer_func,
+def _init_api(app, alert_manager, collector, db, is_admin_func,
               fixer=None, approval_manager=None, rule_engine=None,
               evolution_analyzer=None, bug_recorder=None):
     """注册 API 路由（需要外部传入依赖）"""
 
     def require_dev():
-        """开发者权限检查"""
+        """管理员权限检查（ACCOUNT_ISOLATION_V1，内部名保留）"""
         try:
-            if is_developer_func():
+            if is_admin_func():
                 return None
         except Exception:
             pass
-        return jsonify({'error': '无权限访问'}), 403
+        # ACCOUNT_ISOLATION_V1: 无 token 401，非管理员 404 不暴露端点
+        if not request.headers.get('Authorization'):
+            return jsonify({'error': '未登录或登录已过期', 'code': 401}), 401
+        return jsonify({'error': 'Not Found', 'code': 404}), 404
 
     @monitor_bp.route('/alerts', methods=['GET'])
     def get_alerts():

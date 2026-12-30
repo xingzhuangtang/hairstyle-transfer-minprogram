@@ -166,122 +166,136 @@ class PaymentService:
                 'error': str(e)
             }
     
-    def process_recharge_success(self, order_no, transaction_id):
-        """
-        处理充值成功
-        
-        Args:
-            order_no: 订单号
-            transaction_id: 第三方交易号
-        
-        Returns:
-            dict: {success, error}
-        """
+    def process_recharge_success(self, order_no, transaction_id, expected_amount=None):
+        """MONEY_FIX_V2 原子发货：条件 UPDATE 抢占 pending->success，
+        只有一个事务能发货；success 重放幂等，已退款/失败拒绝再发货。
+        发丝、累计充值、佣金、财务流水同事务提交。"""
         try:
-            # 查询订单
             order = RechargeRecord.query.filter_by(order_no=order_no).first()
-            
             if not order:
-                return {
-                    'success': False,
-                    'error': '订单不存在'
-                }
-            
-            if order.payment_status == 'success':
-                return {
-                    'success': True,
-                    'message': '订单已处理'
-                }
-            
-            # 更新订单状态
-            order.payment_status = 'success'
-            order.transaction_id = transaction_id
-            order.paid_at = datetime.now()
-            
-            # 增加用户头发丝
-            user = User.query.get(order.user_id)
-            user.scissor_hairs += order.scissor_hairs
-            user.comb_hairs += order.comb_hairs
-            user.total_recharge += order.amount
-            
-            # 记录财务流水
+                return {'success': False, 'error': '订单不存在'}
+            if expected_amount is not None and abs(float(order.amount) - float(expected_amount)) > 0.005:
+                print(f"MONEY_FIX_V2 recharge amount mismatch order_no={order_no}")
+                return {'success': False, 'error': '支付金额与订单不匹配'}
+            claimed = (RechargeRecord.query
+                       .filter(RechargeRecord.order_no == order_no,
+                               RechargeRecord.payment_status == 'pending')
+                       .update({'payment_status': 'success',
+                                'transaction_id': transaction_id,
+                                'paid_at': datetime.now()},
+                               synchronize_session=False))
+            if claimed != 1:
+                db.session.rollback()
+                order = RechargeRecord.query.filter_by(order_no=order_no).first()
+                if order and order.payment_status == 'success':
+                    return {'success': True, 'message': '订单已处理',
+                            'already_processed': True, 'user_id': order.user_id}
+                status = order.payment_status if order else 'missing'
+                print(f"MONEY_FIX_V2 recharge claim rejected order_no={order_no} status={status}")
+                return {'success': False, 'error': f'订单状态不允许发货: {status}'}
+            db.session.expire_all()
+            order = RechargeRecord.query.filter_by(order_no=order_no).first()
+            updated = User.query.filter(User.id == order.user_id).update(
+                {User.scissor_hairs: User.scissor_hairs + (order.scissor_hairs or 0),
+                 User.comb_hairs: User.comb_hairs + (order.comb_hairs or 0),
+                 User.total_recharge: User.total_recharge + order.amount},
+                synchronize_session=False)
+            if updated != 1:
+                db.session.rollback()
+                return {'success': False, 'error': '用户不存在'}
+            # MONEY_COMP_V1 佣金保存点隔离：失败只回滚佣金段，
+            # 发货照常提交（微信已扣款），记待补偿日志后续补发。
+            try:
+                with db.session.begin_nested():
+                    from referral_service import ReferralService
+                    ReferralService().grant_payment_commission(order, 'recharge')
+            except Exception as promo_error:
+                print(f"MONEY_COMP_V1 commission_pending order_no={order_no} "
+                      f"kind=recharge error={promo_error}")
             from financial_service import FinancialService
             FinancialService.record_recharge(
-                user_id=user.id,
-                amount=float(order.amount),
+                user_id=order.user_id, amount=float(order.amount),
                 payment_method=order.payment_method,
-                scissor_hairs=order.scissor_hairs,
-                comb_hairs=order.comb_hairs,
-                order_no=order.order_no,
-                status='success'
-            )
-            
+                scissor_hairs=order.scissor_hairs, comb_hairs=order.comb_hairs,
+                order_no=order.order_no, status='success', commit=False)
             db.session.commit()
-            
-            print(f"✅ 充值成功处理: order_no={order_no}, user_id={user.id}, "
-                  f"scissor={order.scissor_hairs}, comb={order.comb_hairs}")
-            
-            return {
-                'success': True,
-                'user_id': user.id,
-                'scissor_hairs': order.scissor_hairs,
-                'comb_hairs': order.comb_hairs
-            }
-            
+            print(f"MONEY_FIX_V2 recharge fulfilled order_no={order_no} user_id={order.user_id}")
+            return {'success': True, 'user_id': order.user_id,
+                    'scissor_hairs': order.scissor_hairs,
+                    'comb_hairs': order.comb_hairs}
         except Exception as e:
             db.session.rollback()
-            print(f"❌ 充值成功处理失败: {e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+            print(f"MONEY_FIX_V2 recharge fulfill failed order_no={order_no}: {e}")
+            return {'success': False, 'error': str(e)}
 
     def process_refund_success(self, order_no, refund_no, refund_amount):
-        """微信退款回调收尾（REFUND_FIX_V1 幂等版）。
+        """退款回调收尾（MONEY_FIX_V2 幂等版）。
 
-        审批流已先扣发丝再发起退款，回调只做确认，绝不重复扣：
-        - refund_no 对应退款申请（processing/approved）：直接成功返回，
-          收尾由审批流完成；
-        - 订单已 refunded：重复回调，成功返回；
-        - 无对应申请（商户平台外部退款）：标记订单并按剪刀比例扣回一次。
+        - 对应退款申请 processing/approved：审批流已扣回，回调只确认；
+        - 外部退款：订单行锁 + refund_no 流水标记幂等，同一 refund_no
+          重放不重复扣发丝/佣金；累计退款不得超过订单金额；
+        - 订单已 refunded：重复回调成功返回。
         """
         import logging
         refund_logger = logging.getLogger('refund')
         try:
-            from models import RefundApplication
-            application = RefundApplication.query.filter_by(refund_no=refund_no).first() \
-                if refund_no else None
+            from models import RefundApplication, FinancialRecord
+            if not refund_no:
+                return {'success': False, 'error': '退款单号缺失'}
+            application = RefundApplication.query.filter_by(refund_no=refund_no).first()
             if application and application.status in ('processing', 'approved'):
                 refund_logger.info(
-                    f"[REFUND_FIX_V1] 回调确认（审批流收尾，不重复扣）: "
+                    f"[MONEY_FIX_V2] 回调确认（审批流收尾，不重复扣）: "
                     f"order_no={order_no}, refund_no={refund_no}, app={application.id}")
                 return {'success': True, 'user_id': application.user_id,
-                        'deducted_scissor': 0, 'deducted_comb': 0}
+                        'deducted_scissor': 0, 'deducted_comb': 0,
+                        'already_processed': True}
 
-            order = RechargeRecord.query.filter_by(order_no=order_no).first()
+            # 行锁串行化同一订单的并发退款回调
+            order = (RechargeRecord.query.filter_by(order_no=order_no)
+                     .with_for_update().first())
             is_member = False
             if not order:
-                order = MemberOrder.query.filter_by(order_no=order_no).first()
+                order = (MemberOrder.query.filter_by(order_no=order_no)
+                         .with_for_update().first())
                 is_member = order is not None
             if not order:
+                db.session.rollback()
                 return {'success': False, 'error': '原订单不存在'}
-            if order.payment_status == 'refunded':
+            marker = f"[MONEY_FIX_V2 refund_no={refund_no}]"
+            already = FinancialRecord.query.filter(
+                FinancialRecord.record_type == 'refund',
+                FinancialRecord.related_type == 'external_refund',
+                FinancialRecord.related_id == order.id,
+                FinancialRecord.description.like(f"%{marker}%")).first()
+            if already or getattr(order, 'refund_no', None) == refund_no:
+                db.session.rollback()
                 refund_logger.info(
-                    f"[REFUND_FIX_V1] 订单已退款（重复回调，幂等）: order_no={order_no}")
+                    f"[MONEY_FIX_V2] 退款已处理（refund_no幂等）: "
+                    f"order_no={order_no}, refund_no={refund_no}")
                 return {'success': True, 'user_id': order.user_id,
-                        'deducted_scissor': 0, 'deducted_comb': 0}
+                        'deducted_scissor': 0, 'deducted_comb': 0,
+                        'already_processed': True}
+            if order.payment_status == 'refunded':
+                db.session.rollback()
+                return {'success': True, 'user_id': order.user_id,
+                        'deducted_scissor': 0, 'deducted_comb': 0,
+                        'already_processed': True}
             if order.payment_status != 'success':
+                db.session.rollback()
                 return {'success': False,
                         'error': f'订单状态不允许退款，当前状态: {order.payment_status}'}
 
-            refund_amount = float(refund_amount)
-            if refund_amount <= 0 or refund_amount > float(order.amount):
-                return {'success': False, 'error': '退款金额超过原订单金额'}
-            user = User.query.get(order.user_id)
+            refund_amount = round(float(refund_amount), 2)
+            already_refunded = round(float(order.refund_amount or 0), 2)
+            if refund_amount <= 0 or already_refunded + refund_amount > float(order.amount) + 0.005:
+                db.session.rollback()
+                return {'success': False, 'error': '退款金额超过原订单可退金额'}
+            user = User.query.filter(User.id == order.user_id).with_for_update().first()
             if not user:
+                db.session.rollback()
                 return {'success': False, 'error': '用户不存在'}
 
-            # 外部退款：充值只按比例扣剪刀（梳子赠送不扣），会员只标记订单
             deduct_scissor = 0
             if not is_member and float(order.amount) > 0:
                 ratio = refund_amount / float(order.amount)
@@ -289,7 +303,7 @@ class PaymentService:
                                      int((order.scissor_hairs or 0) * ratio))
                 user.scissor_hairs = max(0, (user.scissor_hairs or 0) - deduct_scissor)
 
-            cumulative = round(float(order.refund_amount or 0) + refund_amount, 2)
+            cumulative = round(already_refunded + refund_amount, 2)
             order.refund_amount = cumulative
             order.refunded_at = datetime.now()
             if hasattr(order, 'refund_no'):
@@ -297,103 +311,102 @@ class PaymentService:
             if cumulative >= float(order.amount) - 0.005:
                 order.payment_status = 'refunded'
 
+            # MONEY_COMP_V1 扣回保存点隔离：微信已退款，失败不回滚退款收尾，记待补偿。
+            try:
+                with db.session.begin_nested():
+                    from referral_service import ReferralService
+                    ReferralService().reverse_payment_commission(
+                        order_no, cumulative, f"refund:external:{refund_no}")
+            except Exception as promo_error:
+                refund_logger.error(
+                    f"MONEY_COMP_V1 commission_reverse_pending order_no={order_no} "
+                    f"refund_no={refund_no} cumulative={cumulative} error={promo_error}")
+
             from financial_service import FinancialService
             FinancialService.record_refund(
-                user_id=user.id,
-                refund_amount=refund_amount,
+                user_id=user.id, refund_amount=refund_amount,
                 refund_type='membership' if is_member else 'recharge',
-                related_id=order.id
-            )
+                related_id=order.id, commit=False,
+                related_type='external_refund',
+                description_suffix=f" {marker}")
             db.session.commit()
             refund_logger.info(
-                f"[REFUND_FIX_V1] 外部退款回调处理完成: order_no={order_no}, "
-                f"amount={refund_amount}, deduct_scissor={deduct_scissor}")
+                f"[MONEY_FIX_V2] 外部退款回调处理完成: order_no={order_no}, "
+                f"refund_no={refund_no}, amount={refund_amount}, "
+                f"deduct_scissor={deduct_scissor}")
             return {'success': True, 'user_id': user.id,
                     'deducted_scissor': deduct_scissor, 'deducted_comb': 0}
         except Exception as e:
             db.session.rollback()
-            refund_logger.error(f"[REFUND_FIX_V1] 退款回调处理异常: order_no={order_no}, error={e}")
+            refund_logger.error(f"[MONEY_FIX_V2] 退款回调处理异常: order_no={order_no}, error={e}")
             return {'success': False, 'error': str(e)}
 
-    def process_member_success(self, order_no, transaction_id):
-        """
-        处理会员购买成功
-        
-        Args:
-            order_no: 订单号
-            transaction_id: 第三方交易号
-        
-        Returns:
-            dict: {success, error}
-        """
+    def process_member_success(self, order_no, transaction_id, expected_amount=None):
+        """MONEY_FIX_V2 原子发货：条件 UPDATE 抢占 pending->success，
+        用户行锁串行化会员到期叠加；success 重放幂等，
+        已退款/失败拒绝再发货（会员不叠730天）。"""
         try:
-            # 查询订单
             order = MemberOrder.query.filter_by(order_no=order_no).first()
-            
             if not order:
-                return {
-                    'success': False,
-                    'error': '订单不存在'
-                }
-            
-            if order.payment_status == 'success':
-                return {
-                    'success': True,
-                    'message': '订单已处理'
-                }
-            
-            # 更新订单状态
-            order.payment_status = 'success'
-            order.transaction_id = transaction_id
-            order.paid_at = datetime.now()
-            
-            # 更新用户会员信息
-            user = User.query.get(order.user_id)
-            
-            # MONEY_FIX_V1 到期时间：未过期续费叠加365天；否则从现在起365天
-            # （order.expire_at 为空时不再买完即过期）
-            if user.member_level == 'vip' and user.member_expire_at and user.member_expire_at > datetime.now():
+                return {'success': False, 'error': '订单不存在'}
+            if expected_amount is not None and abs(float(order.amount) - float(expected_amount)) > 0.005:
+                print(f"MONEY_FIX_V2 member amount mismatch order_no={order_no}")
+                return {'success': False, 'error': '支付金额与订单不匹配'}
+            claimed = (MemberOrder.query
+                       .filter(MemberOrder.order_no == order_no,
+                               MemberOrder.payment_status == 'pending')
+                       .update({'payment_status': 'success',
+                                'transaction_id': transaction_id,
+                                'paid_at': datetime.now()},
+                               synchronize_session=False))
+            if claimed != 1:
+                db.session.rollback()
+                order = MemberOrder.query.filter_by(order_no=order_no).first()
+                if order and order.payment_status == 'success':
+                    return {'success': True, 'message': '订单已处理',
+                            'already_processed': True, 'user_id': order.user_id}
+                status = order.payment_status if order else 'missing'
+                print(f"MONEY_FIX_V2 member claim rejected order_no={order_no} status={status}")
+                return {'success': False, 'error': f'订单状态不允许发货: {status}'}
+            db.session.expire_all()
+            order = MemberOrder.query.filter_by(order_no=order_no).first()
+            user = User.query.filter(User.id == order.user_id).with_for_update().first()
+            if not user:
+                db.session.rollback()
+                return {'success': False, 'error': '用户不存在'}
+            now = datetime.now()
+            if user.member_level == 'vip' and user.member_expire_at and user.member_expire_at > now:
                 user.member_expire_at = user.member_expire_at + timedelta(days=365)
             else:
-                base = order.expire_at if (order.expire_at and order.expire_at > datetime.now()) else datetime.now() + timedelta(days=365)
+                base = order.expire_at if (order.expire_at and order.expire_at > now) else now + timedelta(days=365)
                 user.member_expire_at = base
             order.expire_at = user.member_expire_at
-            
             user.member_level = 'vip'
-            
-            # 赠送头发丝
-            user.comb_hairs += order.bonus_hairs
-            
-            # 记录财务流水
+            user.comb_hairs = (user.comb_hairs or 0) + (order.bonus_hairs or 0)
+            # MONEY_COMP_V1 佣金保存点隔离：失败不回滚会员发货，记待补偿。
+            try:
+                with db.session.begin_nested():
+                    from referral_service import ReferralService
+                    ReferralService().grant_payment_commission(order, 'member')
+            except Exception as promo_error:
+                print(f"MONEY_COMP_V1 commission_pending order_no={order_no} "
+                      f"kind=member error={promo_error}")
             from financial_service import FinancialService
             FinancialService.record_member_purchase(
-                user_id=user.id,
-                amount=float(order.amount),
+                user_id=user.id, amount=float(order.amount),
                 payment_method=order.payment_method,
-                bonus_hairs=order.bonus_hairs,
-                order_no=order.order_no,
-                status='success'
-            )
-            
+                bonus_hairs=order.bonus_hairs, order_no=order.order_no,
+                status='success', commit=False)
+            expire_at = user.member_expire_at
             db.session.commit()
-            
-            print(f"✅ 会员购买成功处理: order_no={order_no}, user_id={user.id}, "
-                  f"bonus_hairs={order.bonus_hairs}, expire_at={user.member_expire_at}")
-            
-            return {
-                'success': True,
-                'user_id': user.id,
-                'bonus_hairs': order.bonus_hairs,
-                'expire_at': user.member_expire_at.isoformat()
-            }
-            
+            print(f"MONEY_FIX_V2 member fulfilled order_no={order_no} user_id={order.user_id}")
+            return {'success': True, 'user_id': order.user_id,
+                    'bonus_hairs': order.bonus_hairs,
+                    'expire_at': expire_at.isoformat()}
         except Exception as e:
             db.session.rollback()
-            print(f"❌ 会员购买成功处理失败: {e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+            print(f"MONEY_FIX_V2 member fulfill failed order_no={order_no}: {e}")
+            return {'success': False, 'error': str(e)}
 
 
 class WeChatPayService:
@@ -460,6 +473,15 @@ class WeChatPayService:
                 'success': False,
                 'error': str(e)
             }
+
+    def verify_refund_callback(self, request_data):
+        """MONEY_FIX_V2: 转发到 WeChatPayClient.verify_refund_callback。
+        request_data 必须是 Flask request 对象（带签名头+原始body）。"""
+        try:
+            return self.wechat_pay.verify_refund_callback(request_data)
+        except Exception as e:
+            print(f"❌ 验证微信退款回调失败: {e}")
+            return {'success': False, 'error': str(e)}
 
     def refund_order(self, order_no, refund_no, amount, reason='用户申请退款', total_amount=None):
         """

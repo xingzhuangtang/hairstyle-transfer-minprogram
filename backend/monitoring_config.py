@@ -18,6 +18,52 @@ import logging
 from sqlalchemy import text
 
 
+# ACCOUNT_ISOLATION_V1: /api/monitoring/* 仅管理员可访问。
+# 无 token 401；非管理员 404 不暴露端点存在性；已注销 403（与 auth 口径一致）。
+# 延迟 import auth 防循环导入（monitoring_config 在 app 启动早期即被导入）。
+def _monitoring_admin_required(f):
+    """监控端点管理员鉴权装饰器（ACCOUNT_ISOLATION_V1）"""
+
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not request.headers.get("Authorization"):
+            return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
+        try:
+            from auth import AuthService, is_admin
+            try:
+                from auth import current_account_deactivated
+            except Exception:
+                current_account_deactivated = lambda: False
+        except Exception as e:
+            # fail-closed：鉴权不可用时不放行、不暴露端点
+            logging.error(
+                "ACCOUNT_ISOLATION_V1 monitoring admin auth unavailable: "
+                f"{type(e).__name__}: {e}"
+            )
+            return jsonify({"error": "Not Found", "code": 404}), 404
+        user = AuthService().get_current_user()
+        if not user:
+            if current_account_deactivated():
+                return jsonify(
+                    {"error": "账号已注销", "code": "ACCOUNT_DEACTIVATED"}
+                ), 403
+            return jsonify({"error": "未登录或登录已过期", "code": 401}), 401
+        try:
+            admin = bool(is_admin(user.id))
+        except Exception as e:
+            logging.error(
+                "ACCOUNT_ISOLATION_V1 monitoring is_admin check failed: "
+                f"{type(e).__name__}: {e}"
+            )
+            admin = False
+        if getattr(user, "is_deactivated", False) or not admin:
+            return jsonify({"error": "Not Found", "code": 404}), 404
+        g.current_user = user
+        return f(*args, **kwargs)
+
+    return wrapper
+
+
 class SystemMonitor:
     """系统监控器"""
 
@@ -243,6 +289,7 @@ class SystemMonitor:
         """注册监控端点"""
 
         @self.app.route("/api/monitoring/metrics")
+        @_monitoring_admin_required
         def get_metrics():
             """获取系统指标"""
             return jsonify(
@@ -254,6 +301,7 @@ class SystemMonitor:
             )
 
         @self.app.route("/api/monitoring/health")
+        @_monitoring_admin_required
         def detailed_health():
             """详细健康检查"""
             health_status = {
@@ -332,6 +380,7 @@ class SystemMonitor:
             return jsonify(health_status)
 
         @self.app.route("/api/monitoring/alerts")
+        @_monitoring_admin_required
         def get_alerts():
             """获取告警信息"""
             return jsonify(
@@ -344,6 +393,7 @@ class SystemMonitor:
             )
 
         @self.app.route("/api/monitoring/status")
+        @_monitoring_admin_required
         def monitoring_status():
             """监控状态"""
             return jsonify(

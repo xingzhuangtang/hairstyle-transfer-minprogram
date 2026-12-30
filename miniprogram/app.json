@@ -22,7 +22,8 @@
     "pages/monitor/monitor",
     "pages/drawing-video/drawing-video",
     "pages/ai-hairstyle/ai-hairstyle",
-    "pages/drama-history/drama-history"
+    "pages/drama-history/drama-history",
+    "pages/announcement/announcement"
   ],
   "window": {
     "backgroundTextStyle": "light",

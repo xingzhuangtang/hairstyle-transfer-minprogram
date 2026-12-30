@@ -319,14 +319,21 @@ export async function bindPhone(phone, code) {
     } else {
       return {
         success: false,
-        error: res.error || getApp().t('login.bindFail')
+        error: res.error || getApp().t('login.bindFail'),
+        code: res.code,
+        // PHONE_ONE_ACCOUNT_V1: 占用即拒绝，页面弹提示用原微信登录，不合并
+        phone_already_bound: res.code === 'PHONE_ALREADY_BOUND' || res.code === 'MERGE_CONFIRM_REQUIRED'
       }
     }
   } catch (e) {
     console.error('绑定手机号失败:', e)
+    // PHONE_ONE_ACCOUNT_V1: 字符串错误码在 e.data.code（e.code 是数字状态码）；占用即拒绝，不合并
+    const errCode = (e && e.data && e.data.code) || (e && typeof e.code === 'string' ? e.code : null)
     return {
       success: false,
-      error: e.error || e.message || getApp().t('login.bindFail')
+      error: e.error || e.message || getApp().t('login.bindFail'),
+      code: errCode,
+      phone_already_bound: errCode === 'PHONE_ALREADY_BOUND' || errCode === 'MERGE_CONFIRM_REQUIRED'
     }
   }
 }
@@ -518,26 +525,31 @@ export function redirectAfterLogin() {
 }
 
 /**
+ * ADMIN_ISO_V1 检查是否为管理员账号
+ * 后端下发 is_admin：只看管理员白名单，不受开发者模式开关控制。
+ * 关开发者模式（堵免付）后管理员入口（客户档案/留言/退款/监控）仍显示。
+ */
+export function isAdminAccount() {
+  const userInfo = getUserInfo()
+  return !!(userInfo && userInfo.is_admin === true)
+}
+
+/**
  * 检查是否为开发者账号
- * 开发者模式通过环境变量控制，前端无法主动切换
- * 仅用于显示开发者专属功能入口（如果后端启用）
- *
- * 注意：后端 to_dict() 不返回 is_developer 字段，所以此函数始终返回 false
+ * ADMIN_ISO_V1 后端下发 is_developer：白名单 + 开发者模式开关开才为 true。
+ * 仅用于开发者工具/免付等特权入口，不再决定管理员菜单显示。
  */
 export function isDeveloperAccount() {
-  // 开发者模式完全由后端环境变量控制
-  // 前端仅读取用户信息中的 developer 标志（如果后端返回）
-  // 由于后端没有返回 is_developer 字段，所以始终为 false
   const userInfo = getUserInfo()
+  return !!(userInfo && userInfo.is_developer === true)
+}
 
-  // 调试日志
-  console.log('isDeveloperAccount check:', {
-    hasUserInfo: !!userInfo,
-    is_developer: userInfo ? userInfo.is_developer : undefined,
-    result: !!(userInfo && userInfo.is_developer === true)
-  })
-
-  return userInfo && userInfo.is_developer === true
+/**
+ * ADMIN_ISO_V1 检查是否为实验账号（后端下发 is_experiment，开关控制）
+ */
+export function isExperimentAccount() {
+  const userInfo = getUserInfo()
+  return !!(userInfo && userInfo.is_experiment === true)
 }
 
 /**
@@ -588,7 +600,9 @@ export async function toggleVip() {
 export default {
   checkLogin,
   isPremium,
+  isAdminAccount,
   isDeveloperAccount,
+  isExperimentAccount,
   getDeveloperModeInstructions,
   getUser,
   getUserMode,

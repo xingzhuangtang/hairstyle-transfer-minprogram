@@ -1,9 +1,11 @@
 // pages/member/member.js
 import { getMemberInfo, getMemberOrders } from '../../api/member.js'
 import { getUserInfo } from '../../api/user.js'
-import { createVirtualPayOrder, getVirtualPayOrderStatus, requestVirtualPay, getSessionKey } from '../../api/payment.js'
+import { createVirtualPayOrder, getVirtualPayOrderStatus, requestVirtualPay, refreshSessionKey } from '../../api/payment.js'
 import { getVirtualGoodsKey } from '../../utils/platform.js'
 import { onLocaleChange } from '../../utils/i18n.js'
+import { refreshUserInfo } from '../../utils/auth.js'
+import { ensurePhoneBound } from '../../utils/phoneGate.js'
 
 const app = getApp()
 
@@ -159,6 +161,13 @@ Page({
   },
 
   async buyMember() {
+    // PHONE_GATE_V1 开通/续费前查手机号（刷新最新状态；开发者/实验豁免），未绑弹窗引导
+    try {
+      const r = await refreshUserInfo()
+      if (!ensurePhoneBound(r && r.success ? r.user : undefined)) return
+    } catch (e) {
+      if (!ensurePhoneBound()) return
+    }
     wx.showModal({
       title: this.data.tMemberConfirmActivate,
       content: this.data.tMemberActivateContent,
@@ -169,7 +178,9 @@ Page({
             await this.handleVirtualPay()
           } catch (e) {
             wx.hideLoading()
-            wx.showToast({ title: e.message || this.data.tMemberCreateOrderFail, icon: 'none' })
+            // PHONE_GATE_V1 后端 PHONE_REQUIRED 已弹窗引导，不再叠 toast
+            if (e && e.phoneRequiredShown) return
+            wx.showToast({ title: e.error || e.message || this.data.tMemberCreateOrderFail, icon: 'none' })
           }
         }
       }
@@ -186,9 +197,10 @@ Page({
     // 开发者工具使用沙箱环境（env=1），真机使用正式环境（env=0）
     const env = require('../../utils/platform.js').isDevTools() ? 1 : 0
 
-    const sessionKey = await getSessionKey()
+    // ENTRY_FIX_V1: 先刷新服务端登录态缓存，下单不回传 session_key
+    await refreshSessionKey()
 
-    const orderRes = await createVirtualPayOrder('member', 99, goodsKey, sessionKey, env)
+    const orderRes = await createVirtualPayOrder('member', 99, goodsKey, env)
     if (!orderRes.success) throw new Error(orderRes.error)
 
     const orderNo = orderRes.order_no

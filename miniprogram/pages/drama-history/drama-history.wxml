@@ -31,7 +31,7 @@
           show-center-play-btn
           show-play-btn
           enable-progress-gesture
-          object-fit="cover"
+          object-fit="contain"
           bindplay="onVideoPlay"
           bindloadedmetadata="onVideoLoaded"
           binderror="onVideoError"

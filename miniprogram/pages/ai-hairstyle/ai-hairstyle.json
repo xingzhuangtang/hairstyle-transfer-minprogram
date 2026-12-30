@@ -1,5 +1,9 @@
 {
   "navigationBarTitleText": "AI生成发型",
   "navigationBarBackgroundColor": "#ffffff",
-  "navigationBarTextStyle": "black"
+  "navigationBarTextStyle": "black",
+  "usingComponents": {
+    "scan-analysis": "/components/scan-analysis/scan-analysis",
+    "drama-picker": "/components/drama-picker/drama-picker"
+  }
 }

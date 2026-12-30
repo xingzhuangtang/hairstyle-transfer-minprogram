@@ -35,7 +35,7 @@
               catchtap="showDownloadMenu" 
               data-id="{{item.id}}" 
               data-type="result">
-          <image wx:if="{{item.result_image}}" src="{{item.result_image}}" mode="aspectFill" binderror="onImageError" bindload="onImageLoad" data-index="{{index}}" data-type="result" />
+          <image wx:if="{{item.result_image}}" src="{{item.result_image}}" mode="aspectFit" binderror="onImageError" bindload="onImageLoad" data-index="{{index}}" data-type="result" />
           <view wx:else class="placeholder-text">加载中</view>
           <view class="preview-label">{{tHistoryResultLabel}}</view>
         </view>
@@ -45,7 +45,7 @@
               catchtap="showDownloadMenu" 
               data-id="{{item.id}}" 
               data-type="sketch">
-          <image wx:if="{{item.sketch_image}}" src="{{item.sketch_image}}" mode="aspectFill" binderror="onSketchError" bindload="onImageLoad" data-index="{{index}}" data-type="sketch" />
+          <image wx:if="{{item.sketch_image}}" src="{{item.sketch_image}}" mode="aspectFit" binderror="onSketchError" bindload="onImageLoad" data-index="{{index}}" data-type="sketch" />
           <view wx:else class="placeholder-text">加载中</view>
           <view class="preview-label">{{tHistorySketchLabel}}</view>
         </view>
@@ -72,7 +72,7 @@
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
-        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
         <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存展示视频到相册</button>
       </view>
       <view wx:if="{{item.result_image_http && item.service_type !== 'hair_segment'}}" class="sketch-drama-area">
@@ -82,7 +82,7 @@
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
-        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
         <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
       </view>
       <view wx:if="{{item.has_sketch}}" class="sketch-drama-area">
@@ -92,7 +92,7 @@
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
-        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" controls show-fullscreen-btn></video>
+        <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
         <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
       </view>
     </view>
@@ -124,6 +124,20 @@
 
   <view class="load-more" wx:if="{{hasMore && isVip}}">
     <button class="load-more-btn" bindtap="loadMore">{{tHistoryLoadMore}}</button>
+  </view>
+
+  <!-- DRAMA_LIBRARY_V1 短剧剧情仓库弹层：点选剧情（含搜索结果）即生成 -->
+  <view wx:if="{{showDramaPicker}}" class="drama-picker-mask" bindtap="closeDramaPicker">
+    <view class="drama-picker-sheet" catchtap="noopDramaPicker">
+      <view class="drama-picker-sheet-head">
+        <view class="drama-picker-sheet-title">🎬 用这张做短剧 · {{isVip ? 600 : 800}}发丝</view>
+        <view class="drama-picker-sheet-close" bindtap="closeDramaPicker">关闭</view>
+      </view>
+      <scroll-view scroll-y class="drama-picker-sheet-scroll">
+        <drama-picker selected="{{dramaTemplate}}" disabled="{{dramaGenerating}}" bind:select="onDramaPickerSelect"></drama-picker>
+      </scroll-view>
+      <view class="drama-picker-sheet-tip">点选一个剧情立即生成，生成成功才扣{{isVip ? 600 : 800}}发丝</view>
+    </view>
   </view>
 
   <canvas canvas-id="combinedCanvas" style="position:fixed;left:-9999px;top:-9999px;width:{{canvasWidth||1080}}px;height:{{canvasHeight||2000}}px;"></canvas>

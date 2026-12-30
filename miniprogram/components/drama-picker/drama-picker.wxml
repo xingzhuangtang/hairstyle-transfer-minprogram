@@ -1,0 +1,42 @@
+<!--components/drama-picker/drama-picker.wxml DRAMA_LIBRARY_V1 短剧剧情仓库-->
+<view class="drama-picker">
+  <view class="drama-picker-head">
+    <view class="drama-picker-title">选择短剧剧情</view>
+    <view class="drama-picker-count">剧情仓库共{{dramaTotal}}个</view>
+  </view>
+
+  <view class="drama-picker-search">
+    <input
+      class="drama-picker-input"
+      value="{{dramaKeyword}}"
+      placeholder="搜剧情：如理发、穿越、打脸、国际"
+      placeholder-class="drama-picker-placeholder"
+      confirm-type="search"
+      bindinput="onDramaSearchInput"
+    />
+    <view wx:if="{{dramaKeyword}}" class="drama-picker-clear" bindtap="onClearDramaSearch">清除</view>
+  </view>
+
+  <view class="drama-picker-actions">
+    <button class="drama-picker-btn drama-picker-btn-draw" bindtap="onDrawDrama" disabled="{{disabled}}">🎲 抽卡换一批</button>
+    <button class="drama-picker-btn drama-picker-btn-default {{dramaMode === 'featured' ? 'active' : ''}}" bindtap="onDefaultDrama" disabled="{{disabled}}">默认精选</button>
+  </view>
+
+  <view class="drama-picker-mode">
+    <text wx:if="{{dramaMode === 'featured'}}">默认精选10个</text>
+    <text wx:elif="{{dramaMode === 'draw'}}">抽卡随机10个，再点抽卡换一批</text>
+    <text wx:else>搜索到{{dramaVisible.length}}个剧情，点选后生成</text>
+  </view>
+
+  <view wx:if="{{dramaVisible.length}}" class="drama-picker-list">
+    <view
+      wx:for="{{dramaVisible}}"
+      wx:key="value"
+      class="drama-picker-item {{selected === item.value ? 'active' : ''}}"
+      bindtap="onSelectDrama"
+      data-value="{{item.value}}"
+      data-label="{{item.label}}"
+    >{{item.label}}</view>
+  </view>
+  <view wx:else class="drama-picker-empty">没搜到这个剧情，换个关键词试试，或点默认精选</view>
+</view>

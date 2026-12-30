@@ -90,3 +90,20 @@ miniprogram/.claude/
 
 # macOS
 .DS_Store
+
+# 推送前P0：虚拟环境/缓存/真实参考图/私有配置/部署脚本（GITIGNORE_P0_V1）
+venv/
+backend/venv/
+.venv/
+backend/.venv/
+backend/static/hairstyle_refs/manual/
+backend/static/hairstyle_refs/cache/
+backend/scan_cache/
+backend/static/scan_tts/
+backend/project.private.config.json
+project.private.config.json
+deploy.sh
+backend/drama_line_state.json
+*.mp3
+backend/static/drama/
+backend/static/videos/

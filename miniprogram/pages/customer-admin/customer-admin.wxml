@@ -102,7 +102,9 @@
         <view class="detail-row"><text class="detail-label">{{tCaTotalRecharge}}</text><text class="detail-value money">¥{{searchResult.totalRecharge}}</text></view>
         <view class="detail-row"><text class="detail-label">{{tCaRegisterTime}}</text><text class="detail-value">{{searchResult.createdAtText}}</text></view>
         <view class="detail-row"><text class="detail-label">{{tCaLastActive}}</text><text class="detail-value">{{searchResult.lastActiveText}}</text></view>
+        <view class="detail-row"><text class="detail-label">理发师店家</text><text class="detail-value">{{searchResult.is_barber_shop ? '已开通（满100元可提）' : '未开通'}}</text></view>
       </view>
+      <button size="mini" type="{{searchResult.is_barber_shop ? 'warn' : 'primary'}}" bindtap="onToggleBarberShop" style="margin:16rpx 0;">{{searchResult.is_barber_shop ? '关闭店家渠道' : '开通理发师店家渠道'}}</button>
       <view class="record-section" wx:if="{{searchResult.recentRecharges.length > 0}}">
         <view class="record-title">{{tCaRecentRecharges}}</view>
         <view class="record-list">

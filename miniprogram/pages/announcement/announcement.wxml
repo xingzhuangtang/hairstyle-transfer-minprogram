@@ -1,0 +1,33 @@
+<!--pages/announcement/announcement.wxml ANNOUNCE_V1-->
+<view class="ann-container">
+  <view wx:if="{{isAdmin}}" class="ann-admin">
+    <text class="ann-admin-title">{{t.adminTitle}}</text>
+    <input class="ann-input" placeholder="{{t.titlePlaceholder}}" value="{{form.title}}" data-field="title" bindinput="onFormInput" maxlength="200" />
+    <textarea class="ann-textarea" placeholder="{{t.contentPlaceholder}}" value="{{form.content}}" data-field="content" bindinput="onFormInput" maxlength="2000" />
+    <input class="ann-input" placeholder="{{t.titleEnPlaceholder}}" value="{{form.title_en}}" data-field="title_en" bindinput="onFormInput" maxlength="200" />
+    <textarea class="ann-textarea" placeholder="{{t.contentEnPlaceholder}}" value="{{form.content_en}}" data-field="content_en" bindinput="onFormInput" maxlength="2000" />
+    <view class="ann-row">
+      <text>{{t.pin}}</text>
+      <switch checked="{{form.is_pinned}}" bindchange="onPinChange" color="#f97316" />
+    </view>
+    <view class="ann-row">
+      <text>{{t.expireDays}}</text>
+      <input class="ann-days" type="number" value="{{form.expire_days}}" data-field="expire_days" bindinput="onFormInput" maxlength="4" />
+    </view>
+    <button class="ann-publish" bindtap="onPublish" loading="{{loading}}">{{t.publish}}</button>
+  </view>
+
+  <view wx:if="{{announcements.length === 0}}" class="ann-empty">{{t.empty}}</view>
+  <view wx:for="{{announcements}}" wx:key="id" class="ann-card" data-id="{{item.id}}" bindtap="onTapAnnouncement">
+    <view class="ann-card-head">
+      <text wx:if="{{item.is_pinned}}" class="ann-pin">{{t.pinned}}</text>
+      <text class="ann-title">{{item.displayTitle}}</text>
+      <text wx:if="{{!item.is_read && !isAdmin}}" class="ann-unread">{{t.unread}}</text>
+    </view>
+    <text class="ann-content">{{item.displayContent}}</text>
+    <view class="ann-card-foot">
+      <text class="ann-date">{{item.displayDate}}</text>
+      <text wx:if="{{isAdmin && item.is_active}}" class="ann-delete" catchtap="onDelete" data-id="{{item.id}}">{{t.deleteBtn}}</text>
+    </view>
+  </view>
+</view>
