@@ -215,39 +215,62 @@ Page({
       return
     }
 
+    // 检测是否在开发者工具（Mac/Windows）上运行
+    var systemInfo = wx.getSystemInfoSync()
+    var isDevTools = systemInfo.platform === 'devtools'
+
     wx.showLoading({ title: '下载中...' })
     wx.downloadFile({
       url: url,
       filePath: wx.env.USER_DATA_PATH + '/drama_' + Date.now() + '.mp4',
       success: function(res) {
         if (res.statusCode === 200) {
-          wx.saveVideoToPhotosAlbum({
-            filePath: res.filePath || res.tempFilePath,
-            success: function() {
-              wx.hideLoading()
-              wx.showToast({ title: '已保存到相册', icon: 'success' })
-            },
-            fail: function(err) {
-              wx.hideLoading()
-              if (err.errMsg && err.errMsg.includes('auth deny')) {
+          if (isDevTools) {
+            // 开发者工具：使用 openDocument 打开文件，用户可手动保存
+            wx.hideLoading()
+            wx.openDocument({
+              filePath: res.filePath,
+              fileType: 'mp4',
+              showMenu: true,  // 显示菜单，用户可"另存为"
+              success: function() {
+                wx.showToast({ title: '视频已打开，可右键保存', icon: 'none', duration: 3000 })
+              },
+              fail: function() {
+                // openDocument 不支持视频时，提示用户直接使用下载链接
                 wx.showModal({
                   title: '提示',
-                  content: '需要授权访问相册',
-                  confirmText: '去授权',
-                  success: function(modalRes) {
-                    if (modalRes.confirm) {
-                      wx.openSetting()
-                    }
-                  }
+                  content: '开发者工具不支持直接保存视频。请使用以下链接在浏览器中下载：\n' + url,
+                  showCancel: false
                 })
-              } else {
-                wx.showToast({ title: '保存失败', icon: 'none' })
               }
-            }
-          })
-        } else {
-          wx.hideLoading()
-          wx.showToast({ title: '下载失败', icon: 'none' })
+            })
+          } else {
+            // 真机：保存到相册
+            wx.saveVideoToPhotosAlbum({
+              filePath: res.filePath || res.tempFilePath,
+              success: function() {
+                wx.hideLoading()
+                wx.showToast({ title: '已保存到相册', icon: 'success' })
+              },
+              fail: function(err) {
+                wx.hideLoading()
+                if (err.errMsg && err.errMsg.includes('auth deny')) {
+                  wx.showModal({
+                    title: '提示',
+                    content: '需要授权访问相册',
+                    confirmText: '去授权',
+                    success: function(modalRes) {
+                      if (modalRes.confirm) {
+                        wx.openSetting()
+                      }
+                    }
+                  })
+                } else {
+                  wx.showToast({ title: '保存失败', icon: 'none' })
+                }
+              }
+            })
+          }
         }
       },
       fail: function() {

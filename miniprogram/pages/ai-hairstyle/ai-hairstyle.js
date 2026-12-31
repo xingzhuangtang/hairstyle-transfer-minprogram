@@ -111,7 +111,19 @@ Page({
     tShareSameStyle: '分享给朋友试同款',
     tShareDrama: '分享短剧给朋友',
     tSharePrefilled: '已带入同款发型描述，上传照片后可修改再生成',
-    tShareFromFriendTip: ''
+    tShareFromFriendTip: '',
+    // HAIR_LIB_EN_V1 发型库/色彩库/短剧英文界面文案
+    selectedColorDisplay: '',
+    tLibMore: '', tLibCollapse: '', tLibPinTip: '', tLibSearch: '', tLibMen: '', tLibWomen: '',
+    tLibMyCustom: '', tLibCustomTip: '', tLibUploadSaveSub: '', tLibNoCustom: '', tLibNoFound: '',
+    tLibTagsHeadMen: '', tLibTagsHeadWomen: '', tLibCommonTag: '', tLibTagsTip: '',
+    tPinBadge: '', tCustomBadge: '', tColorHot: '', tColorAddCustom: '', tColorMore: '', tColorCollapse: '',
+    tColorSelectedSuffix: '', tColorPinTip: '', tColorSearch: '', tColorUploadOrHex: '',
+    tColorNoCustom: '', tColorNoFound: '', tColorClearPrefix: '', tColorClearSuffix: '',
+    tColorEditTitle: '', tColorNamePh: '', tColorHexPh: '', tColorImageOptional: '',
+    tRefOptional: '', tCommonCancel: '', tCommonConfirm: '',
+    tDramaEntryVip: '', tDramaEntry: '', tDramaGenerating: '', tDramaGenerateMine: '',
+    tDramaCostVip: '', tDramaCost: '', tDramaTipVip: '', tDramaTip: '', tDramaSaveAlbum: ''
   },
 
   onLoad(options) {
@@ -144,9 +156,51 @@ Page({
     })
   },
 
+  // HAIR_LIB_EN_V1 切语言返回本页时刷新文案与发型/发色显示名（name 内部值不变）
+  onShow() {
+    if (this._locale && this._locale !== getLocale()) {
+      this._loadI18n()
+      this._rebuildFeatured()
+      this.setData({ libTagGroups: this._buildLibTagGroups() })
+      this._refreshLibItems()
+      this._refreshColors()
+      if (this.data.selectedColorName) {
+        const c = this._allColors().find(x => x.name === this.data.selectedColorName)
+        this.setData({ selectedColorDisplay: c ? this._displayName(c) : this.data.selectedColorName })
+      }
+    }
+  },
+
+  _isEn() { return getLocale() === 'en-US' },
+  // HAIR_LIB_EN_V1 英文界面显示 nameEn，中文显示 name；自定义无 nameEn 原样显示
+  _displayName(item) {
+    if (!item) return ''
+    return this._isEn() && item.nameEn ? item.nameEn : (item.name || '')
+  },
+  _displaySub(item) {
+    if (!item) return ''
+    return this._isEn() && item.subcategoryEn ? item.subcategoryEn : (item.subcategory || '')
+  },
+  _libCatOptions(cats) {
+    return ['全部'].concat(cats).map(v => {
+      if (v === '全部') return { value: v, label: app.t('hairLib.all') }
+      const hit = HAIR_LIBRARY.find(i => i.subcategory === v)
+      return { value: v, label: this._isEn() && hit && hit.subcategoryEn ? hit.subcategoryEn : v }
+    })
+  },
+  _colorCatOptions(cats) {
+    return ['全部'].concat(cats).concat(['我的自定义']).map(v => {
+      if (v === '全部') return { value: v, label: app.t('hairLib.all') }
+      if (v === '我的自定义') return { value: v, label: app.t('hairLib.myCustom') }
+      const hit = HAIR_COLOR_LIBRARY.find(c => c.category === v)
+      return { value: v, label: this._isEn() && hit && hit.categoryEn ? hit.categoryEn : v }
+    })
+  },
+
   _loadI18n() {
-    const t = (key) => app.t(key)
+    const t = (key, params) => app.t(key, params)
     const isVip = isPremium()
+    this._locale = getLocale() // HAIR_LIB_EN_V1
 
     this.setData({
       tTitle: t('aiHairstyle.title'),
@@ -184,6 +238,31 @@ Page({
       tShareDrama: t('share.shareDrama'),
       tSharePrefilled: t('share.prefilledTip'),
       tShareFromFriendTip: this.data.fromShareDesc ? t('share.fromFriendTip').replace('{desc}', this.data.fromShareDesc) : '',
+      tLibMore: t('hairLib.moreStyles'), tLibCollapse: t('hairLib.collapseStyles'),
+      tLibPinTip: t('hairLib.pinTip'), tLibSearch: t('hairLib.searchPlaceholder'),
+      tLibMen: t('hairLib.men'), tLibWomen: t('hairLib.women'), tLibMyCustom: t('hairLib.myCustom'),
+      tLibCustomTip: t('hairLib.customTip'), tLibUploadSaveSub: t('hairLib.uploadSaveSub'),
+      tLibNoCustom: t('hairLib.noCustom', { add: t('aiHairstyle.addCustom') }),
+      tLibNoFound: t('hairLib.noStyleFound'),
+      tLibTagsHeadMen: t('hairLib.tagsHead', { gender: t('hairLib.men') }),
+      tLibTagsHeadWomen: t('hairLib.tagsHead', { gender: t('hairLib.women') }),
+      tLibCommonTag: t('hairLib.commonTag'), tLibTagsTip: t('hairLib.tagsTip'),
+      tPinBadge: t('hairLib.pinBadge'), tCustomBadge: t('hairLib.customBadge'),
+      tColorHot: t('colorLib.hotColors'), tColorAddCustom: t('colorLib.addCustom'),
+      tColorMore: t('colorLib.moreColors'), tColorCollapse: t('colorLib.collapseColors'),
+      tColorSelectedSuffix: t('colorLib.selectedSuffix'), tColorPinTip: t('colorLib.pinTip'),
+      tColorSearch: t('colorLib.searchPlaceholder'), tColorUploadOrHex: t('colorLib.uploadOrHex'),
+      tColorNoCustom: t('colorLib.noCustom'), tColorNoFound: t('colorLib.noColorFound'),
+      tColorClearPrefix: t('colorLib.clearPrefix'), tColorClearSuffix: t('colorLib.clearSuffix'),
+      tColorEditTitle: t('colorLib.editTitle'), tColorNamePh: t('colorLib.namePlaceholder'),
+      tColorHexPh: t('colorLib.hexPlaceholder'), tColorImageOptional: t('colorLib.imageOptional'),
+      tRefOptional: t('hairLib.referenceOptional'),
+      tCommonCancel: t('common.cancel'), tCommonConfirm: t('common.confirm'),
+      tDramaEntryVip: t('drama.entry', { cost: 600 }), tDramaEntry: t('drama.entry', { cost: 800 }),
+      tDramaGenerating: t('drama.generating'), tDramaGenerateMine: t('drama.generateMine'),
+      tDramaCostVip: t('drama.cost', { cost: 600 }), tDramaCost: t('drama.cost', { cost: 800 }),
+      tDramaTipVip: t('drama.tip', { cost: 600 }), tDramaTip: t('drama.tip', { cost: 800 }),
+      tDramaSaveAlbum: t('drama.saveAlbum'),
       isVip: isVip
     })
   },
@@ -241,6 +320,8 @@ Page({
       if (!lib) return null
       return {
         name: lib.name,
+        nameEn: lib.nameEn || '',
+        displayName: this._displayName(lib),
         note: lib.note || '',
         is_pinned: true,
         is_lib: true,
@@ -256,6 +337,12 @@ Page({
       .concat(all.filter(i => i.is_custom))
       .concat(all.filter(i => !i.is_custom))
       .slice(0, 12)
+      .map(i => {
+        if (i.displayName) return i
+        // HAIR_LIB_EN_V1 热门自带发型按中文名查库显示英文名；自定义原样
+        const lib = !i.is_custom && HAIR_LIBRARY.find(x => x.type === '款式' && x.name === i.name)
+        return Object.assign({}, i, { displayName: lib ? this._displayName(lib) : i.name })
+      })
     this.setData({ featuredSuggestions: featured })
     this._refreshCustomLibItems() // HAIR_LIB_CUSTOM_V1 自定义门类与热门同源同步
   },
@@ -265,6 +352,7 @@ Page({
     const kw = (this.data.libKeyword || '').trim().toLowerCase()
     const items = (this.data.suggestions || []).filter(i => i.is_custom)
       .filter(i => !kw || (i.name || '').toLowerCase().includes(kw))
+      .map(i => Object.assign({}, i, { displayName: i.name })) // 自定义名称不翻译
     this.setData({ customLibItems: items })
   },
 
@@ -286,19 +374,19 @@ Page({
     const prev = (this.data.pinnedIds || []).slice()
     const isPinned = prev.includes(id)
     if (!isPinned && prev.length >= 5) {
-      wx.showToast({ title: '最多置顶5个发型，先取消一个再置顶', icon: 'none', duration: 2500 })
+      wx.showToast({ title: app.t('hairLib.pinMax'), icon: 'none', duration: 2500 })
       return
     }
     const next = isPinned ? prev.filter(x => x !== id) : prev.concat([id])
     this._applyPrefState(next, this.data.prefIcons)
     try {
       const res = await updateHairstylePreferences(next)
-      if (res && res.success === false) throw new Error(res.error || '保存置顶失败')
-      wx.showToast({ title: isPinned ? '已取消置顶' : '已置顶到热门', icon: 'success' })
+      if (res && res.success === false) throw new Error(res.error || app.t('hairLib.pinSaveFail'))
+      wx.showToast({ title: isPinned ? app.t('hairLib.unpinned') : app.t('hairLib.pinned'), icon: 'success' })
     } catch (e) {
       console.error('HAIR_PREF_V1 保存置顶失败，已回滚:', e)
       this._applyPrefState(prev, this.data.prefIcons)
-      wx.showToast({ title: (e && e.error) || (e && e.message) || '保存置顶失败', icon: 'none' })
+      wx.showToast({ title: (e && e.error) || (e && e.message) || app.t('hairLib.pinSaveFail'), icon: 'none' })
     }
   },
 
@@ -336,10 +424,10 @@ Page({
       if (!up || !up.success || !up.url) throw new Error((up && up.error) || app.t('common.uploadFail'))
       const fullHttpUrl = this._fullIconUrl(up.url)
       const res = await setHairstylePreferenceIcon(id, fullHttpUrl)
-      if (res && res.success === false) throw new Error(res.error || '保存图标失败')
+      if (res && res.success === false) throw new Error(res.error || app.t('hairLib.iconSaveFail'))
       this._applyPrefState(this.data.pinnedIds, Object.assign({}, prevIcons, { [id]: fullHttpUrl }))
       wx.hideLoading()
-      wx.showToast({ title: '图标已更新', icon: 'success' })
+      wx.showToast({ title: app.t('hairLib.iconUpdated'), icon: 'success' })
     } catch (e) {
       console.error('HAIR_PREF_V1 上传图标失败，已回滚:', e)
       this._applyPrefState(this.data.pinnedIds, prevIcons)
@@ -357,12 +445,12 @@ Page({
     this._applyPrefState(this.data.pinnedIds, nextIcons)
     try {
       const res = await setHairstylePreferenceIcon(id, '')
-      if (res && res.success === false) throw new Error(res.error || '删除图标失败')
-      wx.showToast({ title: '图标已删除', icon: 'success' })
+      if (res && res.success === false) throw new Error(res.error || app.t('hairLib.iconDeleteFail'))
+      wx.showToast({ title: app.t('hairLib.iconDeleted'), icon: 'success' })
     } catch (e) {
       console.error('HAIR_PREF_V1 删除图标失败，已回滚:', e)
       this._applyPrefState(this.data.pinnedIds, prevIcons)
-      wx.showToast({ title: (e && e.error) || (e && e.message) || '删除图标失败', icon: 'none' })
+      wx.showToast({ title: (e && e.error) || (e && e.message) || app.t('hairLib.iconDeleteFail'), icon: 'none' })
     }
   },
 
@@ -372,10 +460,10 @@ Page({
     const isPinned = (this.data.pinnedIds || []).includes(id)
     const hasIcon = !!(this.data.prefIcons || {})[id]
     const actions = [
-      { label: isPinned ? '取消置顶' : '置顶到热门', run: () => this._togglePin(name) },
-      { label: hasIcon ? '更换图标' : '上传图标', run: () => this._choosePrefIcon(name) }
+      { label: isPinned ? app.t('hairLib.unpin') : app.t('hairLib.pinToHot'), run: () => this._togglePin(name) },
+      { label: hasIcon ? app.t('hairLib.changeIcon') : app.t('hairLib.uploadIcon'), run: () => this._choosePrefIcon(name) }
     ]
-    if (hasIcon) actions.push({ label: '删除图标', run: () => this._deletePrefIcon(name) })
+    if (hasIcon) actions.push({ label: app.t('hairLib.deleteIcon'), run: () => this._deletePrefIcon(name) })
     wx.showActionSheet({
       itemList: actions.map(a => a.label),
       success: (res) => { if (actions[res.tapIndex]) actions[res.tapIndex].run() }
@@ -542,7 +630,7 @@ Page({
       }
     } catch (e) {
       console.error('保存发型失败:', e)
-      wx.showToast({ title: e.message || '保存失败', icon: 'none' })
+      wx.showToast({ title: e.message || app.t('common.saveFail'), icon: 'none' })
     }
   },
 
@@ -566,7 +654,7 @@ Page({
               ? await hideDefaultHairstyle(item.overrides_default)
               : (item.id ? await deleteHairstyleSuggestion(item.id) : await hideDefaultHairstyle(item.name))
             if (result.success) {
-              wx.showToast({ title: app.t('common.deleteSuccess') || '已删除', icon: 'success' })
+              wx.showToast({ title: app.t('history.deleteSuccess'), icon: 'success' })
               if (this.data.description === item.name) {
                 this.setData({ description: '' })
               }
@@ -574,7 +662,7 @@ Page({
             }
           } catch (e) {
             console.error('删除发型失败:', e)
-            wx.showToast({ title: '删除失败', icon: 'none' })
+            wx.showToast({ title: app.t('history.deleteFail'), icon: 'none' })
           }
         }
       }
@@ -712,7 +800,7 @@ Page({
     this._manualSegment = this._stripKnownSegments(value)
     if (this.data.selectedColorName && !value.includes(this.data.selectedColorName)) {
       this._colorSegment = ''
-      this.setData({ description: value, selectedColorName: '', selectedColorHex: '' })
+      this.setData({ description: value, selectedColorName: '', selectedColorDisplay: '', selectedColorHex: '' })
       return
     }
     this.setData({ description: value })
@@ -735,7 +823,7 @@ Page({
         referenceDisplayUrl: '',
         scanRefAuto: false
       })
-      wx.showToast({ title: `已选「${item.name}」`, icon: 'none' })
+      wx.showToast({ title: app.t('hairLib.selected', { name: this._displayName(item) }), icon: 'none' })
       return
     }
     const reference = e.currentTarget.dataset.reference || ''
@@ -763,12 +851,12 @@ Page({
   _buildLibTagGroups(tagsOverride) {
     const gender = this.data.libGender
     const selectedTags = tagsOverride || this.data.selectedTags || []
-    const genderWord = gender === '女' ? '女士' : '男士'
+    const genderWord = gender === '女' ? app.t('hairLib.women') : app.t('hairLib.men')
     const defs = [
-      { type: '刘海', title: '刘海' },
-      { type: '剪裁结构', title: '剪裁结构' },
-      { type: '烫发工艺', title: genderWord + '烫发设计', note: '通用款男女都可做；女士烫卷款式在上方女士「烫卷造型」分类里点选' },
-      { type: '染发工艺', title: genderWord + '染发设计', note: '现有染发工艺为通用款，男女都显示；发色在下方色彩卡选' }
+      { type: '刘海', title: app.t('hairLib.tagBangs') },
+      { type: '剪裁结构', title: app.t('hairLib.tagCut') },
+      { type: '烫发工艺', title: app.t('hairLib.permDesign', { gender: genderWord }), note: app.t('hairLib.permNote') },
+      { type: '染发工艺', title: app.t('hairLib.dyeDesign', { gender: genderWord }), note: app.t('hairLib.dyeNote') }
     ]
     return defs.map(d => ({
       type: d.type,
@@ -776,7 +864,7 @@ Page({
       note: d.note || '',
       items: HAIR_LIBRARY
         .filter(i => i.type === d.type && (i.gender === gender || i.gender === '通用'))
-        .map(i => ({ name: i.name, selected: selectedTags.includes(i.name), isCommon: i.gender === '通用' }))
+        .map(i => ({ name: i.name, nameEn: i.nameEn || '', displayName: this._displayName(i), selected: selectedTags.includes(i.name), isCommon: i.gender === '通用' }))
     })).filter(g => g.items.length)
   },
 
@@ -791,12 +879,14 @@ Page({
     const libItems = styles.filter(i => {
       if (libCategory !== '全部' && i.subcategory !== libCategory) return false
       if (!kw) return true
-      return i.name.toLowerCase().includes(kw) || (i.aliases || '').toLowerCase().includes(kw)
+      return i.name.toLowerCase().includes(kw) || (i.nameEn || '').toLowerCase().includes(kw) || (i.aliases || '').toLowerCase().includes(kw) // HAIR_LIB_EN_V1 英文名可搜
     }).map(i => Object.assign({}, i, {
+      displayName: this._displayName(i),
+      displaySub: this._displaySub(i),
       is_pinned: pinnedIds.includes('lib:' + i.name),
       custom_icon_url: prefIcons['lib:' + i.name] || ''
     }))
-    this.setData({ libCategories: ['全部'].concat(cats), libItems })
+    this.setData({ libCategories: this._libCatOptions(cats), libItems })
   },
 
   toggleHairLib() {
@@ -862,7 +952,7 @@ Page({
     const kw = (this.data.colorKeyword || '').trim().toLowerCase()
     const cats = []
     HAIR_COLOR_LIBRARY.forEach(c => { if (!cats.includes(c.category)) cats.push(c.category) })
-    const decorate = c => Object.assign({}, c, { is_pinned: pinned.includes(c.id), is_custom: !!c.is_custom })
+    const decorate = c => Object.assign({}, c, { displayName: this._displayName(c), displayCategory: this._isEn() && c.categoryEn ? c.categoryEn : (c.category || ''), is_pinned: pinned.includes(c.id), is_custom: !!c.is_custom })
     let items
     if (this.data.colorCategory === '我的自定义') {
       items = (this._customColors || []).map(decorate)
@@ -871,11 +961,11 @@ Page({
         .filter(c => this.data.colorCategory === '全部' || c.category === this.data.colorCategory)
         .map(decorate)
     }
-    if (kw) items = items.filter(c => c.name.toLowerCase().includes(kw) || (c.aliases || '').toLowerCase().includes(kw) || (c.hex || '').toLowerCase().includes(kw))
+    if (kw) items = items.filter(c => c.name.toLowerCase().includes(kw) || (c.nameEn || '').toLowerCase().includes(kw) || (c.aliases || '').toLowerCase().includes(kw) || (c.hex || '').toLowerCase().includes(kw)) // HAIR_LIB_EN_V1 英文色名可搜
     const all = this._allColors().map(decorate)
     const pinnedCards = pinned.map(id => all.find(c => c.id === id)).filter(Boolean)
     const featured = pinnedCards.concat(all.filter(c => c.hot && !pinned.includes(c.id))).slice(0, 12)
-    this.setData({ colorCategories: ['全部'].concat(cats).concat(['我的自定义']), colorItems: items, featuredColors: featured, customColors: this._customColors || [] })
+    this.setData({ colorCategories: this._colorCatOptions(cats), colorItems: items, featuredColors: featured, customColors: this._customColors || [] })
   },
 
   toggleColorCard() {
@@ -897,14 +987,14 @@ Page({
     if (!color) return
     const pinned = (this._colorPinnedIds || []).slice()
     const isPinned = pinned.includes(id)
-    const actions = [{ label: isPinned ? '取消置顶' : '置顶到热门', run: () => {
-      if (!isPinned && pinned.length >= 5) { wx.showToast({ title: '最多置顶5个发色，先取消一个再置顶', icon: 'none', duration: 2500 }); return }
+    const actions = [{ label: isPinned ? app.t('hairLib.unpin') : app.t('hairLib.pinToHot'), run: () => {
+      if (!isPinned && pinned.length >= 5) { wx.showToast({ title: app.t('colorLib.pinMax'), icon: 'none', duration: 2500 }); return }
       this._colorPinnedIds = isPinned ? pinned.filter(x => x !== id) : pinned.concat([id])
       try { wx.setStorageSync('colorPinnedIds', this._colorPinnedIds) } catch (err) {}
       this._refreshColors()
-      wx.showToast({ title: isPinned ? '已取消置顶' : '已置顶到热门发色', icon: 'success' })
+      wx.showToast({ title: isPinned ? app.t('hairLib.unpinned') : app.t('colorLib.pinned'), icon: 'success' })
     } }]
-    if (color.is_custom) actions.push({ label: '删除自定义颜色', run: () => {
+    if (color.is_custom) actions.push({ label: app.t('colorLib.deleteCustom'), run: () => {
       this._customColors = (this._customColors || []).filter(c => c.id !== id)
       this._colorPinnedIds = (this._colorPinnedIds || []).filter(x => x !== id)
       try { wx.setStorageSync('customColors', this._customColors); wx.setStorageSync('colorPinnedIds', this._colorPinnedIds) } catch (err) {}
@@ -934,14 +1024,14 @@ Page({
   confirmAddColor() {
     const name = (this.data.editColorName || '').trim()
     let hex = (this.data.editColorHex || '').trim()
-    if (!name) { wx.showToast({ title: '请填写颜色名称', icon: 'none' }); return }
-    if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) { wx.showToast({ title: '色值格式如 #8A6642', icon: 'none' }); return }
+    if (!name) { wx.showToast({ title: app.t('colorLib.fillName'), icon: 'none' }); return }
+    if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) { wx.showToast({ title: app.t('colorLib.hexFormat'), icon: 'none' }); return }
     hex = hex.toUpperCase()
-    const item = { id: 'color-custom-' + Date.now(), name, aliases: '', gender: '通用', type: '发色', category: '我的自定义', subcategory: '自定义', note: name + '，客户自定义发色', hex, hot: false, is_custom: true, image: this.data.editColorImage || '' }
+    const item = { id: 'color-custom-' + Date.now(), name, aliases: '', gender: '通用', type: '发色', category: '我的自定义', subcategory: '自定义', note: app.t('colorLib.customNote', { name: name }), hex, hot: false, is_custom: true, image: this.data.editColorImage || '' }
     this._customColors = (this._customColors || []).concat([item])
     try { wx.setStorageSync('customColors', this._customColors) } catch (e) {}
     this.setData({ showColorEditDialog: false, colorCategory: '我的自定义' }, () => this._refreshColors())
-    wx.showToast({ title: '已保存到我的自定义', icon: 'success' })
+    wx.showToast({ title: app.t('colorLib.savedCustom'), icon: 'success' })
   },
 
   // 点选色彩：带名称+色值+note进描述，与已选发型/标签叠加；再点同一色取消
@@ -962,8 +1052,8 @@ Page({
       if (this._colorSegment) segs.push(this._colorSegment)
       description = segs.join('，')
     }
-    this.setData({ selectedColorName: isCancel ? '' : color.name, selectedColorHex: isCancel ? '' : color.hex, description })
-    wx.showToast({ title: isCancel ? '已取消发色' : `已选发色「${color.name}」`, icon: 'none' })
+    this.setData({ selectedColorName: isCancel ? '' : color.name, selectedColorDisplay: isCancel ? '' : this._displayName(color), selectedColorHex: isCancel ? '' : color.hex, description })
+    wx.showToast({ title: isCancel ? app.t('colorLib.cancelled') : app.t('colorLib.selected', { name: this._displayName(color) }), icon: 'none' })
   },
 
   clearHairColor() {
@@ -988,7 +1078,7 @@ Page({
       referenceDisplayUrl: '',
       scanRefAuto: false
     })
-    wx.showToast({ title: `已选「${item.name}」`, icon: 'none' })
+    wx.showToast({ title: app.t('hairLib.selected', { name: this._displayName(item) }), icon: 'none' })
   },
 
   toggleLibTag(e) {
@@ -1100,7 +1190,7 @@ Page({
     // HAIR_AUTO_REF_V1 点选发型库无参考图也可生成：后台按发型名+描述
     // 自动配参考图（缓存复用），客户无感；失败后端不扣费。
     // BALANCE_POPUP_V1 提交前预检88/46
-    if (!await ensureBalance({ normalCost: 88, vipCost: 46, serviceName: '一句话生成发型' })) return
+    if (!await ensureBalance({ normalCost: 88, vipCost: 46, serviceName: app.t('aiHairstyle.serviceName') })) return
 
     this.setData({ generating: true, resultUrl: '', genProgress: 0 })
     // 进度条：按约60秒估算推进，封顶95%，成功后跳100%
@@ -1145,16 +1235,16 @@ Page({
         wx.showToast({ title: this.data.tSuccess, icon: 'success' })
         refreshUserInfo()
       } else if (res.code === 'RESULT_INVALID' || res.code === 'REFERENCE_IMAGE_REQUIRED' || res.code === 'REFERENCE_AUTO_FAILED' || res.code === 'GENERATE_FAILED' || res.code === 'DOWNLOAD_TIMEOUT' || res.code === 'RUNNINGHUB_KEY_INVALID') {
-        wx.showModal({ title: '未扣费', content: res.error || res.message, showCancel: false, confirmText: '知道了' })
-      } else if (!handleBalanceError(res, { serviceName: '一句话生成发型', vipCost: 46 })) {
+        wx.showModal({ title: app.t('common.notCharged'), content: res.error || res.message, showCancel: false, confirmText: app.t('common.gotIt') })
+      } else if (!handleBalanceError(res, { serviceName: app.t('aiHairstyle.serviceName'), vipCost: 46 })) {
         wx.showToast({ title: res.error || this.data.tFail, icon: 'none' })
       }
     } catch (e) {
       console.error('AI发型生成失败:', e)
       const bizCode = e.businessCode || (e.data && e.data.code)
       if (bizCode === 'RESULT_INVALID' || bizCode === 'REFERENCE_IMAGE_REQUIRED' || bizCode === 'REFERENCE_AUTO_FAILED' || bizCode === 'GENERATE_FAILED' || bizCode === 'DOWNLOAD_TIMEOUT' || bizCode === 'RUNNINGHUB_KEY_INVALID') {
-        wx.showModal({ title: '未扣费', content: e.error || e.message, showCancel: false, confirmText: '知道了' })
-      } else if (!handleBalanceError(e, { serviceName: '一句话生成发型', vipCost: 46 })) {
+        wx.showModal({ title: app.t('common.notCharged'), content: e.error || e.message, showCancel: false, confirmText: app.t('common.gotIt') })
+      } else if (!handleBalanceError(e, { serviceName: app.t('aiHairstyle.serviceName'), vipCost: 46 })) {
         wx.showToast({ title: e.error || e.message || this.data.tFail, icon: 'none' })
       }
     } finally {
@@ -1221,7 +1311,7 @@ Page({
   async generateDramaVideo() {
     if (!this.data.resultUrl || this.data.dramaGenerating) return
     // BALANCE_POPUP_V1 提交前预检800/600
-    if (!await ensureBalance({ normalCost: 800, vipCost: 600, serviceName: '短剧主角' })) return
+    if (!await ensureBalance({ normalCost: 800, vipCost: 600, serviceName: app.t('drama.serviceName') })) return
     this.setData({ 
       dramaGenerating: true,
       dramaProgress: 0,
@@ -1238,7 +1328,7 @@ Page({
       })
       
       if (!submitResult.success || !submitResult.task_id) {
-        throw new Error(submitResult.error || '任务提交失败')
+        throw new Error(submitResult.error || app.t('drama.submitFail'))
       }
       
       const taskId = submitResult.task_id
@@ -1247,25 +1337,33 @@ Page({
       await this.pollDramaStatus(taskId)
       
     } catch (e) {
-      if (handleBalanceError(e, { serviceName: '短剧主角', vipCost: 600 })) { this.setData({ dramaGenerating: false }); return }
+      if (handleBalanceError(e, { serviceName: app.t('drama.serviceName'), vipCost: 600 })) { this.setData({ dramaGenerating: false }); return }
       console.error('短剧生成失败详情:', e)
-      const msg = (e && (e.detail || e.error || e.message)) || '短剧主角即将上线，敬请期待'
-      wx.showModal({ title: '短剧生成失败', content: String(msg).slice(0, 500), showCancel: false })
+      const msg = (e && (e.detail || e.error || e.message)) || app.t('drama.comingSoon')
+      wx.showModal({ title: app.t('drama.generateFail'), content: String(msg).slice(0, 500), showCancel: false })
       this.setData({ dramaGenerating: false })
     }
   },
 
   // 轮询短剧任务状态
   async pollDramaStatus(taskId) {
-    const maxAttempts = 120 // 最多轮询 120 次（约 10 分钟）
+    const maxAttempts = 360 // 最多轮询 360 次（约 30 分钟）
     let attempts = 0
+    let consecutiveErrors = 0 // 连续错误计数
+    const maxConsecutiveErrors = 10 // 连续 10 次错误后提示用户
     
     const poll = async () => {
       attempts++
       if (attempts > maxAttempts) {
         this.setData({ 
           dramaGenerating: false,
-          dramaProgressMessage: '任务超时，请稍后重试'
+          dramaProgressMessage: '视频仍在生成中，请稍后在短剧历史中查看'
+        })
+        wx.showModal({
+          title: '提示',
+          content: '视频仍在生成中，请稍后在"短剧历史"中查看结果',
+          showCancel: false,
+          confirmText: '我知道了'
         })
         return
       }
@@ -1277,6 +1375,7 @@ Page({
           throw new Error(statusResult.error)
         }
         
+        consecutiveErrors = 0 // 成功则重置错误计数
         const { status, progress, message, video_url, hairs_consumed, remaining_total } = statusResult
         
         // 更新进度
@@ -1291,18 +1390,18 @@ Page({
             dramaVideoUrl: video_url,
             dramaGenerating: false,
             dramaProgress: 100,
-            dramaProgressMessage: '视频生成完成'
+            dramaProgressMessage: app.t('drama.completed')
           })
-          wx.showToast({ title: '短剧生成成功', icon: 'success' })
+          wx.showToast({ title: app.t('drama.success'), icon: 'success' })
           refreshUserInfo()
           return
         } else if (status === 'failed') {
           // 失败
           this.setData({ 
             dramaGenerating: false,
-            dramaProgressMessage: message || '生成失败'
+            dramaProgressMessage: message || app.t('drama.fail')
           })
-          wx.showModal({ title: '短剧生成失败', content: String(message).slice(0, 500), showCancel: false })
+          wx.showModal({ title: app.t('drama.generateFail'), content: String(message).slice(0, 500), showCancel: false })
           return
         }
         
@@ -1311,6 +1410,21 @@ Page({
         
       } catch (e) {
         console.error('轮询状态失败:', e)
+        consecutiveErrors++
+        
+        // 连续错误过多时提示用户
+        if (consecutiveErrors === maxConsecutiveErrors) {
+          this.setData({
+            dramaProgressMessage: '网络连接不稳定，视频仍在生成中，请稍后在短剧历史中查看'
+          })
+          wx.showModal({
+            title: '提示',
+            content: '网络连接不稳定，视频仍在生成中，请稍后在"短剧历史"中查看结果',
+            showCancel: false,
+            confirmText: '我知道了'
+          })
+        }
+        
         setTimeout(poll, 5000)
       }
     }
@@ -1321,18 +1435,45 @@ Page({
 
   saveDramaVideo() {
     if (!this.data.dramaVideoUrl) return
-    wx.showLoading({ title: '保存中...' })
+    wx.showLoading({ title: app.t('common.saving') })
+
+    // 检测是否在开发者工具（Mac/Windows）上运行
+    const systemInfo = wx.getSystemInfoSync()
+    const isDevTools = systemInfo.platform === 'devtools'
+
     wx.downloadFile({
       url: this.data.dramaVideoUrl,
       filePath: wx.env.USER_DATA_PATH + '/drama_' + Date.now() + '.mp4',
       success: (res) => {
-        wx.saveVideoToPhotosAlbum({
-          filePath: res.filePath || res.tempFilePath,
-          success: () => wx.showToast({ title: '已保存到相册', icon: 'success' }),
-          fail: () => wx.showToast({ title: '保存失败，请检查相册权限', icon: 'none' })
-        })
+        if (isDevTools) {
+          // 开发者工具：使用 openDocument 打开文件，用户可手动保存
+          wx.hideLoading()
+          wx.openDocument({
+            filePath: res.filePath,
+            fileType: 'mp4',
+            showMenu: true,  // 显示菜单，用户可"另存为"
+            success: () => {
+              wx.showToast({ title: '视频已打开，可右键保存', icon: 'none', duration: 3000 })
+            },
+            fail: () => {
+              // openDocument 不支持视频时，提示用户直接使用下载链接
+              wx.showModal({
+                title: '提示',
+                content: '开发者工具不支持直接保存视频。请使用以下链接在浏览器中下载：\n' + this.data.dramaVideoUrl,
+                showCancel: false
+              })
+            }
+          })
+        } else {
+          // 真机：保存到相册
+          wx.saveVideoToPhotosAlbum({
+            filePath: res.filePath || res.tempFilePath,
+            success: () => wx.showToast({ title: app.t('common.savedToAlbum'), icon: 'success' }),
+            fail: () => wx.showToast({ title: app.t('common.saveAlbumFail'), icon: 'none' })
+          })
+        }
       },
-      fail: () => wx.showToast({ title: '下载失败', icon: 'none' }),
+      fail: () => wx.showToast({ title: app.t('common.downloadFail'), icon: 'none' }),
       complete: () => wx.hideLoading()
     })
   },
