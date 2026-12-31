@@ -2065,7 +2065,6 @@ def upload_file():
             print(f"   ✅ OSS上传成功: {oss_url}")
 
             # 上传成功后删除本地临时文件
-            import os
             os.remove(filepath)
 
             url = oss_url

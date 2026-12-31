@@ -36,7 +36,7 @@
               data-id="{{item.id}}" 
               data-type="result">
           <image wx:if="{{item.result_image}}" src="{{item.result_image}}" mode="aspectFit" binderror="onImageError" bindload="onImageLoad" data-index="{{index}}" data-type="result" />
-          <view wx:else class="placeholder-text">加载中</view>
+          <view wx:else class="placeholder-text">{{tDramaLoading}}</view>
           <view class="preview-label">{{tHistoryResultLabel}}</view>
         </view>
         
@@ -46,7 +46,7 @@
               data-id="{{item.id}}" 
               data-type="sketch">
           <image wx:if="{{item.sketch_image}}" src="{{item.sketch_image}}" mode="aspectFit" binderror="onSketchError" bindload="onImageLoad" data-index="{{index}}" data-type="sketch" />
-          <view wx:else class="placeholder-text">加载中</view>
+          <view wx:else class="placeholder-text">{{tDramaLoading}}</view>
           <view class="preview-label">{{tHistorySketchLabel}}</view>
         </view>
         <view wx:else class="preview-item preview-placeholder">
@@ -66,34 +66,34 @@
       </view>
       <view class="item-arrow" bindtap="viewDetail" data-id="{{item.id}}">></view>
       <view wx:if="{{item.result_image_http && item.service_type === 'hair_segment'}}" class="sketch-drama-area">
-        <button class="sketch-drama-btn" catchtap="makeHairShowcase" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'showcase' ? '立体展示生成中，请稍候...' : '🎬 发型立体展示'}} · {{isVip ? 600 : 800}}发丝</button>
+        <button class="sketch-drama-btn" catchtap="makeHairShowcase" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'showcase' ? tDramaShowcaseGenerating : tDramaShowcaseShort}}{{isVip ? tDramaHairsVip : tDramaHairs}}</button>
         <view wx:if="{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-progress">
           <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
         <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
-        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存展示视频到相册</button>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'showcase'}}" class="sketch-drama-save" catchtap="saveDramaVideo">{{tDramaSaveShowcase}}</button>
       </view>
       <view wx:if="{{item.result_image_http && item.service_type !== 'hair_segment'}}" class="sketch-drama-area">
-        <button class="sketch-drama-btn" catchtap="makeResultDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'result' ? '短剧生成中，请稍候...' : '🎬 用这张做短剧'}} · {{isVip ? 600 : 800}}发丝</button>
+        <button class="sketch-drama-btn" catchtap="makeResultDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'result' ? tDramaGenerating : tDramaMakeWithPhoto}}{{isVip ? tDramaHairsVip : tDramaHairs}}</button>
         <view wx:if="{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-progress">
           <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
         <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
-        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'result'}}" class="sketch-drama-save" catchtap="saveDramaVideo">{{tDramaSaveAlbum}}</button>
       </view>
       <view wx:if="{{item.has_sketch}}" class="sketch-drama-area">
-        <button class="sketch-drama-btn" catchtap="makeSketchDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'sketch' ? '短剧生成中，请稍候...' : '🎬 用这张素描做短剧'}} · {{isVip ? 600 : 800}}发丝</button>
+        <button class="sketch-drama-btn" catchtap="makeSketchDrama" data-id="{{item.id}}" disabled="{{dramaGenerating}}">{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'sketch' ? tDramaGenerating : tDramaMakeSketch}}{{isVip ? tDramaHairsVip : tDramaHairs}}</button>
         <view wx:if="{{dramaGenerating && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-progress">
           <image class="sketch-drama-robot" src="/images/icons/robot.png" mode="aspectFit"></image>
           <view class="sketch-drama-bar"><view class="sketch-drama-fill" style="width: {{dramaProgress}}%"></view></view>
           <text class="sketch-drama-text">{{dramaProgressMessage}} {{dramaProgress}}%</text>
         </view>
         <video wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
-        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-save" catchtap="saveDramaVideo">保存短剧到相册</button>
+        <button wx:if="{{dramaVideoUrl && dramaRecordId === item.id && dramaKind === 'sketch'}}" class="sketch-drama-save" catchtap="saveDramaVideo">{{tDramaSaveAlbum}}</button>
       </view>
     </view>
   </view>
@@ -130,13 +130,13 @@
   <view wx:if="{{showDramaPicker}}" class="drama-picker-mask" bindtap="closeDramaPicker">
     <view class="drama-picker-sheet" catchtap="noopDramaPicker">
       <view class="drama-picker-sheet-head">
-        <view class="drama-picker-sheet-title">🎬 用这张做短剧 · {{isVip ? 600 : 800}}发丝</view>
-        <view class="drama-picker-sheet-close" bindtap="closeDramaPicker">关闭</view>
+        <view class="drama-picker-sheet-title">{{isVip ? tDramaSheetVip : tDramaSheet}}</view>
+        <view class="drama-picker-sheet-close" bindtap="closeDramaPicker">{{tDramaClose}}</view>
       </view>
       <scroll-view scroll-y class="drama-picker-sheet-scroll">
         <drama-picker selected="{{dramaTemplate}}" disabled="{{dramaGenerating}}" bind:select="onDramaPickerSelect"></drama-picker>
       </scroll-view>
-      <view class="drama-picker-sheet-tip">点选一个剧情立即生成，生成成功才扣{{isVip ? 600 : 800}}发丝</view>
+      <view class="drama-picker-sheet-tip">{{isVip ? tDramaPickTipVip : tDramaPickTip}}</view>
     </view>
   </view>
 

@@ -2573,7 +2573,33 @@ def generate_drama_video():
                     "created_at": time.time()
                 }, expire_seconds=86400)  # SEC_FILE_V3 预扣任务24h可恢复/退款
 
-                video_url_remote = generate_drama(local_path, template, style=style, lang=lang)
+                # DRAMA_PROGRESS_V1: 启动进度更新线程，在 generate_drama 执行期间定期更新进度
+                _progress_stop = threading.Event()
+                def _update_progress():
+                    progress = 10
+                    while not _progress_stop.wait(30):  # 每 30 秒更新一次
+                        progress = min(progress + 5, 75)  # 最高到 75%
+                        cache.set(f"drama_task:{task_id}", {
+                            "status": "processing",
+                            "progress": progress,
+                            "message": f"视频生成中…({progress}%)",
+                            "template": template,
+                            "style": style,
+                            "lang": lang,
+                            "user_id": user.id,
+                            "image_url": image_url,
+                            "local_path": local_path,
+                            "pre_deducted_hairs": pre_consume.get("hairs_consumed", required_hairs),
+                            "created_at": time.time()
+                        }, expire_seconds=86400)
+                _progress_thread = threading.Thread(target=_update_progress, daemon=True)
+                _progress_thread.start()
+
+                try:
+                    video_url_remote = generate_drama(local_path, template, style=style, lang=lang)
+                finally:
+                    _progress_stop.set()
+                    _progress_thread.join(timeout=5)
 
                 cache.set(f"drama_task:{task_id}", {
                     "status": "processing",

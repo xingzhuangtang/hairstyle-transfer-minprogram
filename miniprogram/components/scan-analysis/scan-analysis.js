@@ -291,7 +291,7 @@ Component({
       const job = { owner: this, seq: seq, text: this.data.shortText, cancelled: false }
       ttsQueue.push(job)
       console.log('TTS_QUEUE_V1 enqueue type=' + this.properties.type + ' queue=' + ttsQueue.length + ' busy=' + !!ttsCurrent)
-      if (ttsCurrent) this.setData({ ttsState: 'loading', ttsMsg: '排队朗读中…' })
+      if (ttsCurrent) this.setData({ ttsState: 'loading', ttsMsg: tr('scan.ttsQueued', '排队朗读中…') })
       this._processQueue()
     },
 

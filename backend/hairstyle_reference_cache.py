@@ -595,6 +595,207 @@ def _file_sha256(path):
     return h.hexdigest()
 
 
+# MANUAL_UPLOAD_MARK_V1：投递目录留已上传标记，tang 一眼区分进度。
+# 私有目录已有可用图 -> 投递目录/<发型名>/已上传N张.txt；没有 -> 空文件夹。
+# 标记只记张数与文件名，不含图片；删标记会在下轮刷新时自动重建。
+UPLOAD_MARK_PREFIX = "已上传"
+UPLOAD_MARK_SUFFIX = "张.txt"
+
+# MANUAL_MINT_V1：已上传款投递文件夹变薄荷绿，tang 一眼区分进度。
+# macOS 双标记：自定义薄荷绿文件夹图标（Icon\r 资源叉）+ 绿色
+# Finder 标签「已上传」；未上传保持默认蓝文件夹、无此标签。
+# 非 macOS（生产 Linux）自动跳过，不影响生成/迁移/打码。
+MINT_TAG_NAME = "已上传"
+MINT_TAG_COLOR = 2  # Finder 标签颜色序号：2=绿
+_MINT_STATE = {}
+_MINT_RSRC_CACHE = None
+
+
+def _xattr_call(func_name, path, name, value=None):
+    """ctypes 调 libSystem xattr（macOS Python 无 os.setxattr 时兜底）。"""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    func = getattr(libc, func_name)
+    p = os.fsencode(path)
+    n = name.encode()
+    if func_name == "setxattr":
+        buf = ctypes.create_string_buffer(value, len(value))
+        return func(p, n, buf, len(value), 0, 0) == 0
+    if func_name == "removexattr":
+        return func(p, n, 0) == 0
+    size = func(p, n, None, 0, 0, 0)  # getxattr 先问长度
+    if size <= 0:
+        return None
+    buf = ctypes.create_string_buffer(size)
+    got = func(p, n, buf, size, 0, 0)
+    return buf.raw[:got] if got > 0 else None
+
+
+def _mint_folder_png():
+    """PIL 现画 512 薄荷绿文件夹图（无外部素材依赖）。"""
+    import io
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([36, 96, 226, 176], 28, fill=(43, 176, 130, 255))
+    d.rounded_rectangle([36, 128, 476, 436], 36, fill=(43, 176, 130, 255))
+    d.rounded_rectangle([36, 168, 476, 436], 36, fill=(126, 231, 193, 255))
+    d.rounded_rectangle([36, 168, 476, 216], 24, fill=(167, 243, 214, 255))
+    d.line([64, 392, 448, 392], fill=(43, 176, 130, 255), width=10)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _mint_resource_fork():
+    """薄荷绿图标打包成 Icon\r 用的资源叉（icns 资源 -16455）。"""
+    global _MINT_RSRC_CACHE
+    if _MINT_RSRC_CACHE is not None:
+        return _MINT_RSRC_CACHE
+    import struct
+    png = _mint_folder_png()
+    chunk = b"ic09" + struct.pack(">I", len(png) + 8) + png
+    icns = b"icns" + struct.pack(">I", len(chunk) + 8) + chunk
+    data_area = struct.pack(">I", len(icns)) + icns
+    data_off, map_off = 256, 256 + len(data_area)
+    map_len = 50
+    header = struct.pack(">IIII", data_off, map_off,
+                         len(data_area), map_len) + b"\x00" * 240
+    rmap = (struct.pack(">IIII", data_off, map_off,
+                        len(data_area), map_len)
+            + struct.pack(">IHHH", 0, 0, 0, 28)
+            + struct.pack(">H", 50)
+            + struct.pack(">H", 0) + b"icns"
+            + struct.pack(">HH", 0, 10)
+            + struct.pack(">hH", -16455, 0xFFFF)
+            + b"\x00\x00\x00\x00" + b"\x00" * 4)
+    _MINT_RSRC_CACHE = header + data_area + rmap
+    return _MINT_RSRC_CACHE
+
+
+def _set_finder_flag(path, bit, on):
+    import struct
+    raw = _xattr_call("getxattr", path, "com.apple.FinderInfo")
+    info = bytearray(raw[:32].ljust(32, b"\x00") if raw else b"\x00" * 32)
+    flags = struct.unpack(">H", info[8:10])[0]
+    flags = flags | bit if on else flags & ~bit
+    info[8:10] = struct.pack(">H", flags)
+    _xattr_call("setxattr", path, "com.apple.FinderInfo", bytes(info))
+
+
+def _apply_mint_mark(drop, done):
+    """已上传 -> 薄荷绿图标+绿标签；未上传 -> 还原默认。幂等。"""
+    import sys
+    if sys.platform != "darwin" or _MINT_STATE.get(drop) == done:
+        return
+    try:
+        import plistlib
+        raw = _xattr_call("getxattr", drop,
+                          "com.apple.metadata:_kMDItemUserTags")
+        tags = []
+        if raw:
+            try:
+                tags = [t for t in plistlib.loads(raw)
+                        if isinstance(t, str)
+                        and t.split("\n")[0] != MINT_TAG_NAME]
+            except Exception:
+                tags = []
+        if done:
+            tags.append(f"{MINT_TAG_NAME}\n{MINT_TAG_COLOR}")
+        if tags:
+            _xattr_call("setxattr", drop,
+                        "com.apple.metadata:_kMDItemUserTags",
+                        plistlib.dumps(tags, fmt=plistlib.FMT_BINARY))
+        else:
+            _xattr_call("removexattr", drop,
+                        "com.apple.metadata:_kMDItemUserTags")
+        icon = os.path.join(drop, "Icon\r")
+        if done:
+            if not os.path.exists(icon):
+                open(icon, "wb").close()
+            _xattr_call("setxattr", icon, "com.apple.ResourceFork",
+                        _mint_resource_fork())
+            _set_finder_flag(icon, 0x4000, True)   # Icon\r 本身隐藏
+            _set_finder_flag(drop, 0x0400, True)   # 文件夹有自定义图标
+        else:
+            if os.path.exists(icon):
+                os.remove(icon)
+            _set_finder_flag(drop, 0x0400, False)
+        _MINT_STATE[drop] = done
+    except Exception as e:
+        print(f"MANUAL_MINT_V1 failed folder={os.path.basename(drop)} "
+              f"error={e}", flush=True)
+
+
+
+def _manual_image_names(folder):
+    try:
+        return sorted(
+            fn for fn in os.listdir(folder)
+            if fn.lower().endswith(MANUAL_EXTS)
+            and os.path.isfile(os.path.join(folder, fn))
+            and os.path.getsize(os.path.join(folder, fn)) > 10240)
+    except OSError:
+        return []
+
+
+def _write_text_if_changed(path, text):
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _refresh_manual_upload_marks():
+    """按私有目录实际图数刷新投递目录标记与总进度（幂等）。"""
+    try:
+        os.makedirs(LEGACY_MANUAL_DIR, exist_ok=True)
+        done, todo = [], []
+        for name in HAIR_LIBRARY_NAMES:
+            drop = os.path.join(LEGACY_MANUAL_DIR, name)
+            os.makedirs(drop, exist_ok=True)
+            images = _manual_image_names(os.path.join(MANUAL_DIR, name))
+            want = (f"{UPLOAD_MARK_PREFIX}{len(images)}"
+                    f"{UPLOAD_MARK_SUFFIX}" if images else None)
+            for fn in os.listdir(drop):
+                if (fn.startswith(UPLOAD_MARK_PREFIX)
+                        and fn.endswith(UPLOAD_MARK_SUFFIX)
+                        and fn != want):
+                    os.remove(os.path.join(drop, fn))
+            if want:
+                done.append((name, len(images)))
+                _write_text_if_changed(
+                    os.path.join(drop, want),
+                    f"{name} 已上传 {len(images)} 张参考图。\n"
+                    "图片已自动迁入私有文件夹并打码入池，"
+                    "本文件只是进度标记。\n"
+                    "已存文件：" + "、".join(images) + "\n"
+                    "继续补图：把新图放进本文件夹即可，"
+                    "会自动迁入并更新张数。\n")
+            else:
+                todo.append(name)
+            _apply_mint_mark(drop, bool(images))  # MANUAL_MINT_V1 薄荷绿
+        lines = [f"参考图上传进度：已上传 {len(done)}/"
+                 f"{len(HAIR_LIBRARY_NAMES)} 款，"
+                 f"未上传 {len(todo)} 款。",
+                 "看法：薄荷绿文件夹=已传，默认蓝文件夹=未传；"
+                 "已传款里还有 已上传N张.txt 记张数。", "", "已上传："]
+        lines += [f"- {name}：{count} 张" for name, count in done]
+        lines += ["", "未上传："] + [f"- {name}" for name in todo]
+        _write_text_if_changed(
+            os.path.join(LEGACY_MANUAL_DIR, "上传进度.txt"),
+            "\n".join(lines) + "\n")
+        return len(done), len(todo)
+    except OSError as e:
+        print(f"MANUAL_UPLOAD_MARK_V1 refresh failed error={e}",
+              flush=True)
+        return 0, 0
+
+
 def _migrate_legacy_manual():
     """SEC_FILE_V2 把旧 static/hairstyle_refs/manual/ 里的手动图
     （含 .facemask.json sidecar）迁到 MANUAL_DIR（static 外），
@@ -604,6 +805,7 @@ def _migrate_legacy_manual():
     import shutil
     moved = 0
     if not os.path.isdir(LEGACY_MANUAL_DIR):
+        _refresh_manual_upload_marks()  # MANUAL_UPLOAD_MARK_V1 建投递目录+标记
         return 0
     for root, _dirs, files in os.walk(LEGACY_MANUAL_DIR):
         for fn in files:
@@ -644,6 +846,7 @@ def _migrate_legacy_manual():
                   flush=True)
         print(f"SEC_FILE_V2 manual migrated files={moved} "
               f"to=private_manual/hairstyle_refs_manual", flush=True)
+    _refresh_manual_upload_marks()  # MANUAL_UPLOAD_MARK_V1 迁完更新张数标记
     return moved
 
 
@@ -654,8 +857,13 @@ def ensure_manual_dirs():
     try:
         _migrate_legacy_manual()
         os.makedirs(MANUAL_DIR, exist_ok=True)
+        os.makedirs(LEGACY_MANUAL_DIR, exist_ok=True)
         for name in HAIR_LIBRARY_NAMES:
             os.makedirs(os.path.join(MANUAL_DIR, name), exist_ok=True)
+            # MANUAL_UPLOAD_MARK_V1 投递目录同步预建，空=未上传
+            os.makedirs(os.path.join(LEGACY_MANUAL_DIR, name),
+                        exist_ok=True)
+        _refresh_manual_upload_marks()  # MANUAL_UPLOAD_MARK_V1 启动刷标记
         list_path = os.path.join(MANUAL_DIR, "发型清单.txt")
         if not os.path.exists(list_path):
             with open(list_path, "w", encoding="utf-8") as f:
@@ -686,7 +894,11 @@ def ensure_manual_dirs():
                     "生成时自动扫描入池，手动图权重 90 优先被选。\n"
                     "5. 换图直接覆盖同名文件；删图后该图自动停用。\n"
                     "6. 手动图不会被自动淘汰；生成图/客户图照常"
-                    "在同一候选池里比优轮换。\n")
+                    "在同一候选池里比优轮换。\n"
+                    "7. 看进度：旧投递目录 static/hairstyle_refs/manual/"
+                    "里薄荷绿文件夹=已传（带绿色已上传标签），"
+                    "默认蓝文件夹=未传；已传款里 已上传N张.txt 记张数，"
+                    "总表看同目录 上传进度.txt。\n")
     except OSError as e:
         print(f"{MANUAL_MARKER} ensure_dirs failed error={e}", flush=True)
 

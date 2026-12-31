@@ -3,7 +3,7 @@ import { getMemberInfo } from '../../api/member.js'
 import { getHistoryRecords } from '../../api/hair.js'
 import { API_BASE_URL } from '../../utils/constants.js'
 import { onLocaleChange } from '../../utils/i18n.js'
-import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, SKETCH_STYLES } from '../../utils/drama.js'
+import { startSketchDrama, startDrama, startHairShowcase, saveDramaVideoFile, SKETCH_STYLES, dramaDisplayLabel } from '../../utils/drama.js'
 
 const app = getApp()
 
@@ -89,7 +89,12 @@ Page({
     tHistoryDeleteContent: '删除后无法恢复，是否继续？',
     tHistoryDeleting: '删除中...',
     tHistoryDeleteSuccess: '删除成功',
-    tHistoryDeleteFail: '删除失败'
+    tHistoryDeleteFail: '删除失败',
+    // HAIR_LIB_EN_V1 短剧入口英文文案
+    tDramaGenerating: '', tDramaShowcaseGenerating: '', tDramaShowcaseShort: '',
+    tDramaMakeWithPhoto: '', tDramaMakeSketch: '', tDramaSaveAlbum: '', tDramaSaveShowcase: '',
+    tDramaHairsVip: '', tDramaHairs: '', tDramaSheetVip: '', tDramaSheet: '',
+    tDramaClose: '', tDramaPickTipVip: '', tDramaPickTip: '', tDramaLoading: ''
   },
 
   onLoad() {
@@ -122,7 +127,7 @@ Page({
   },
 
   _loadI18n() {
-    const t = (key) => app.t(key)
+    const t = (key, params) => app.t(key, params)
     this.setData({
       // i18n - WXML UI
       tHistoryTitle: t('history.title'),
@@ -183,7 +188,16 @@ Page({
       tHistoryDeleteContent: t('history.deleteContent'),
       tHistoryDeleting: t('history.deleting'),
       tHistoryDeleteSuccess: t('history.deleteSuccess'),
-      tHistoryDeleteFail: t('history.deleteFail')
+      tHistoryDeleteFail: t('history.deleteFail'),
+      tDramaGenerating: t('drama.generating'), tDramaShowcaseGenerating: t('drama.showcaseGenerating'),
+      tDramaShowcaseShort: t('drama.showcaseShort'), tDramaMakeWithPhoto: t('drama.makeWithPhoto', { cost: '' }).replace(' ·  hairs', '').replace(' · 发丝', ''),
+      tDramaMakeSketch: t('drama.makeSketch'), tDramaSaveAlbum: t('drama.saveAlbum'),
+      tDramaSaveShowcase: t('drama.saveShowcase'),
+      tDramaHairsVip: t('drama.hairsSuffix', { cost: 600 }), tDramaHairs: t('drama.hairsSuffix', { cost: 800 }),
+      tDramaSheetVip: t('drama.makeWithPhoto', { cost: 600 }), tDramaSheet: t('drama.makeWithPhoto', { cost: 800 }),
+      tDramaClose: t('drama.close'),
+      tDramaPickTipVip: t('drama.pickTip', { cost: 600 }), tDramaPickTip: t('drama.pickTip', { cost: 800 }),
+      tDramaLoading: t('drama.loading')
     })
   },
 
@@ -588,7 +602,7 @@ Page({
     const record = this.data.records.find(r => r.id === id)
     if (!record || !record.sketch_image || this.data.dramaGenerating) return
     wx.showActionSheet({
-      itemList: SKETCH_STYLES.map(s => s.label),
+      itemList: SKETCH_STYLES.map(s => dramaDisplayLabel(s)), // HAIR_LIB_EN_V1
       success: (res) => {
         const style = SKETCH_STYLES[res.tapIndex].value
         let httpUrl = record.sketch_image_http || record.sketch_image

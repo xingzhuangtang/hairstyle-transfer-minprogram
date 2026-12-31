@@ -907,14 +907,37 @@ def generate_drama(image_path, template_key=None, style=None, lang="zh"):
                 raise Exception(f"短剧任务提交失败: {str(data)[:300]}")
 
             start = time.time()
+            poll_network_errors = 0  # 连续网络错误计数
             while time.time() - start < 1200:  # 20 分钟超时
-                q = requests.post(
-                    "https://www.runninghub.cn/openapi/v2/query",
-                    json={"taskId": task_id}, headers=headers, timeout=60,
-                ).json()
+                # 轮询时增加网络错误重试（DRAMA_POLL_FIX_V1）
+                q = None
+                for poll_attempt in range(3):
+                    try:
+                        q = requests.post(
+                            "https://www.runninghub.cn/openapi/v2/query",
+                            json={"taskId": task_id}, headers=headers, timeout=60,
+                        ).json()
+                        poll_network_errors = 0  # 成功则重置计数
+                        break
+                    except Exception as poll_err:
+                        poll_network_errors += 1
+                        print(f"🎬 DRAMA_V2 轮询网络错误 ({poll_attempt+1}/3): {type(poll_err).__name__}", flush=True)
+                        if poll_attempt < 2:
+                            time.sleep(5 * (poll_attempt + 1))  # 5s, 10s
+                        # 连续 9 次网络错误（3轮 x 3次）则认为网络不可用
+                        if poll_network_errors >= 9:
+                            raise Exception(f"轮询网络持续不可用: {type(poll_err).__name__}")
+                        continue
+                
+                if q is None:
+                    # 3 次轮询都失败，等待后继续下一轮
+                    print(f"🎬 DRAMA_V2 轮询失败，等待后重试...", flush=True)
+                    time.sleep(30)
+                    continue
+                
                 status = q.get("status") or (q.get("data") or {}).get("status")
                 elapsed = int(time.time() - start)
-                print(f"🎬 DRAMA_V2 状态: {status} (已等待 {elapsed}秒)")
+                print(f"🎬 DRAMA_V2 状态: {status} (已等待 {elapsed}秒)", flush=True)
                 if status == "SUCCESS":
                     results = q.get("results") or (q.get("data") or {}).get("results") or []
                     for r in results:

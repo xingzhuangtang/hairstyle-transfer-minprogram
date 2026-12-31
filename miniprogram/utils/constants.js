@@ -1,7 +1,7 @@
 // RELEASE_CONFIG_V1: 开发版走局域网本地调试，体验版/正式版走生产 https 域名
 // 生产域名与 backend/config.py 的 SERVER_URL 默认值一致（千人千面.com 的 punycode）
 // 若生产域名变更，只改 PROD_API_BASE_URL 这一行，并同步 MP 后台合法域名
-const DEV_API_BASE_URL = "http://192.168.1.3:5003"
+const DEV_API_BASE_URL = "http://192.168.3.145:5003"
 const PROD_API_BASE_URL = "https://xn--gmq63iba0780e.com"
 let _envVersion = 'develop'
 try {

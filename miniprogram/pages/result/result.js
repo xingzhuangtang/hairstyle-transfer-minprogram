@@ -52,7 +52,10 @@ Page({
     tResultImageLoadFailTip: '图片加载失败，请尝试长按图片选择保存到手机',
     tResultParamError: '参数错误',
     tResultSaving: '保存中...',
-    tResultSaveFail: '保存失败'
+    tResultSaveFail: '保存失败',
+    // HAIR_LIB_EN_V1 短剧入口英文文案
+    tDramaGenerating: '', tDramaShowcaseGenerating: '', tDramaEntry: '', tDramaEntryVip: '',
+    tDramaShowcaseEntry: '', tDramaCost: '', tDramaCostVip: '', tDramaSaveAlbum: '', tDramaSaveShowcase: ''
   },
 
   onLoad(options) {
@@ -73,7 +76,7 @@ Page({
 
   _loadI18n() {
     const app = getApp()
-    const t = (key) => app.t(key)
+    const t = (key, params) => app.t(key, params)
     this.setData({
       tResultSketchSuccess: t('result.sketchSuccess'),
       tResultProcessSuccess: t('result.processSuccess'),
@@ -96,7 +99,12 @@ Page({
       tResultSaving: t('result.saving'),
       tResultSaveFail: t('result.saveFail'),
       tShareSameStyle: t('share.shareSameStyle'),
-      tShareDrama: t('share.shareDrama')
+      tShareDrama: t('share.shareDrama'),
+      tDramaGenerating: t('drama.generating'), tDramaShowcaseGenerating: t('drama.showcaseGenerating'),
+      tDramaEntry: t('drama.entry', { cost: 800 }), tDramaEntryVip: t('drama.entry', { cost: 600 }),
+      tDramaShowcaseEntry: t('drama.showcaseEntry'),
+      tDramaCost: t('drama.cost', { cost: 800 }), tDramaCostVip: t('drama.cost', { cost: 600 }),
+      tDramaSaveAlbum: t('drama.saveAlbum'), tDramaSaveShowcase: t('drama.saveShowcase')
     })
   },
 

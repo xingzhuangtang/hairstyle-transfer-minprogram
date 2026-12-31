@@ -35,9 +35,9 @@
         >
           <image wx:if="{{item.custom_icon_url || item.reference_image}}" class="suggestion-thumb" src="{{item.custom_icon_url || item.reference_image}}" mode="aspectFill"></image>
           <image wx:else class="suggestion-thumb" src="/images/icons/robot.png" mode="aspectFit"></image>
-          <text class="suggestion-name">{{item.name}}</text>
-          <view wx:if="{{item.is_pinned}}" class="pin-badge">顶</view>
-          <view wx:if="{{item.is_custom}}" class="custom-badge">自</view>
+          <text class="suggestion-name">{{item.displayName || item.name}}</text>
+          <view wx:if="{{item.is_pinned}}" class="pin-badge">{{tPinBadge}}</view>
+          <view wx:if="{{item.is_custom}}" class="custom-badge">{{tCustomBadge}}</view>
         </view>
         <view class="suggestion-card add-card" bindtap="showAddDialog">
           <view class="suggestion-thumb add-thumb">+</view>
@@ -47,55 +47,55 @@
     </scroll-view>
     <!-- HAIR_LIB_V1 更多发型：发型库（男/女+分类+搜索+叠加标签，只选不删） -->
     <view class="hair-lib-toggle" bindtap="toggleHairLib">
-      <text>{{showHairLib ? '收起发型库' : '更多发型（发型库）'}}</text>
+      <text>{{showHairLib ? tLibCollapse : tLibMore}}</text>
       <text class="hair-lib-arrow">{{showHairLib ? '▲' : '▼'}}</text>
     </view>
     <view class="hair-lib" wx:if="{{showHairLib}}">
-      <view class="hair-lib-pref-tip">长按发型卡可置顶到热门（最多5个），也可上传自己的图标</view>
-      <input class="hair-lib-search" placeholder="搜索发型，如：Buzz、蘑菇头、羊毛卷" value="{{libKeyword}}" bindinput="onLibSearchInput" confirm-type="search" />
+      <view class="hair-lib-pref-tip">{{tLibPinTip}}</view>
+      <input class="hair-lib-search" placeholder="{{tLibSearch}}" value="{{libKeyword}}" bindinput="onLibSearchInput" confirm-type="search" />
       <view class="hair-lib-genders">
-        <view class="hair-lib-gender {{libSection === 'style' && libGender === '男' ? 'active' : ''}}" bindtap="selectLibGender" data-gender="男">男士</view>
-        <view class="hair-lib-gender {{libSection === 'style' && libGender === '女' ? 'active' : ''}}" bindtap="selectLibGender" data-gender="女">女士</view>
+        <view class="hair-lib-gender {{libSection === 'style' && libGender === '男' ? 'active' : ''}}" bindtap="selectLibGender" data-gender="男">{{tLibMen}}</view>
+        <view class="hair-lib-gender {{libSection === 'style' && libGender === '女' ? 'active' : ''}}" bindtap="selectLibGender" data-gender="女">{{tLibWomen}}</view>
         <!-- HAIR_LIB_CUSTOM_V1 自定义门类入口 -->
-        <view class="hair-lib-gender {{libSection === 'custom' ? 'active' : ''}}" bindtap="selectLibSection" data-section="custom">我的自定义</view>
+        <view class="hair-lib-gender {{libSection === 'custom' ? 'active' : ''}}" bindtap="selectLibSection" data-section="custom">{{tLibMyCustom}}</view>
       </view>
       <!-- HAIR_LIB_CUSTOM_V1 自定义门类：客户自存发型图/名称，点选直接体验生成，长按编辑/删除 -->
       <view wx:if="{{libSection === 'custom'}}">
-        <view class="hair-lib-tip">你上传保存的发型都在这里，点选即可体验生成；长按可编辑或删除。</view>
+        <view class="hair-lib-tip">{{tLibCustomTip}}</view>
         <view class="hair-lib-grid">
           <view wx:for="{{customLibItems}}" wx:key="id" class="hair-lib-card {{selectedCustomName === item.name ? 'active' : ''}}" bindtap="selectSuggestion" bindlongpress="onSuggestionLongPress" data-id="{{item.id}}" data-name="{{item.name}}" data-reference="{{item.reference_image}}" data-is-custom="{{item.is_custom}}" data-overrides-default="{{item.overrides_default}}">
             <image wx:if="{{item.reference_image}}" class="hair-lib-thumb hair-lib-thumb-icon" src="{{item.reference_image}}" mode="aspectFill"></image>
             <image wx:else class="hair-lib-thumb" src="/images/icons/robot.png" mode="aspectFit"></image>
-            <view class="custom-badge">自</view>
-            <text class="hair-lib-name">{{item.name}}</text>
-            <text class="hair-lib-sub">我的自定义</text>
+            <view class="custom-badge">{{tCustomBadge}}</view>
+            <text class="hair-lib-name">{{item.displayName || item.name}}</text>
+            <text class="hair-lib-sub">{{tLibMyCustom}}</text>
           </view>
           <view class="hair-lib-card add-card" bindtap="showAddDialog">
             <view class="hair-lib-thumb add-thumb">+</view>
             <text class="hair-lib-name">{{tAddCustom}}</text>
-            <text class="hair-lib-sub">上传发型图保存</text>
+            <text class="hair-lib-sub">{{tLibUploadSaveSub}}</text>
           </view>
         </view>
-        <view class="hair-lib-empty" wx:if="{{!customLibItems.length}}">还没有自定义发型，点「{{tAddCustom}}」上传你喜欢的发型图保存到这里</view>
+        <view class="hair-lib-empty" wx:if="{{!customLibItems.length}}">{{tLibNoCustom}}</view>
       </view>
       <scroll-view class="hair-lib-cats-scroll" scroll-x wx:if="{{libSection === 'style'}}">
         <view class="hair-lib-cats">
-          <view wx:for="{{libCategories}}" wx:key="*this" class="hair-lib-cat {{libCategory === item ? 'active' : ''}}" bindtap="selectLibCategory" data-category="{{item}}">{{item}}</view>
+          <view wx:for="{{libCategories}}" wx:key="value" class="hair-lib-cat {{libCategory === item.value ? 'active' : ''}}" bindtap="selectLibCategory" data-category="{{item.value}}">{{item.label}}</view>
         </view>
       </scroll-view>
       <view class="hair-lib-grid" wx:if="{{libSection === 'style' && libItems.length}}">
         <view wx:for="{{libItems}}" wx:key="name" class="hair-lib-card {{selectedLibName === item.name ? 'active' : ''}}" bindtap="selectLibItem" bindlongpress="onLibItemLongPress" data-name="{{item.name}}">
           <image wx:if="{{item.custom_icon_url}}" class="hair-lib-thumb hair-lib-thumb-icon" src="{{item.custom_icon_url}}" mode="aspectFill"></image>
           <image wx:else class="hair-lib-thumb" src="/images/icons/robot.png" mode="aspectFit"></image>
-          <view wx:if="{{item.is_pinned}}" class="pin-badge">顶</view>
-          <text class="hair-lib-name">{{item.name}}</text>
-          <text class="hair-lib-sub">{{item.subcategory}}</text>
+          <view wx:if="{{item.is_pinned}}" class="pin-badge">{{tPinBadge}}</view>
+          <text class="hair-lib-name">{{item.displayName || item.name}}</text>
+          <text class="hair-lib-sub">{{item.displaySub || item.subcategory}}</text>
         </view>
       </view>
-      <view class="hair-lib-empty" wx:if="{{libSection === 'style' && !libItems.length}}">没有找到这个发型，换个关键词试试</view>
+      <view class="hair-lib-empty" wx:if="{{libSection === 'style' && !libItems.length}}">{{tLibNoFound}}</view>
 
       <view class="hair-lib-tags-head" bindtap="toggleLibTags">
-        <text>叠加标签（刘海 / 剪裁 / {{libGender === '女' ? '女士' : '男士'}}烫发设计 / {{libGender === '女' ? '女士' : '男士'}}染发设计，可多选）</text>
+        <text>{{libGender === '女' ? tLibTagsHeadWomen : tLibTagsHeadMen}}</text>
         <text class="hair-lib-arrow">{{showLibTags ? '▲' : '▼'}}</text>
       </view>
       <view wx:if="{{showLibTags}}">
@@ -103,78 +103,78 @@
         <view wx:for="{{libTagGroups}}" wx:for-item="group" wx:key="type" class="hair-lib-tag-group">
           <view class="hair-lib-tag-type">{{group.title}}</view>
           <view class="hair-lib-tags">
-            <view wx:for="{{group.items}}" wx:key="name" class="hair-lib-tag {{item.selected ? 'active' : ''}}" bindtap="toggleLibTag" data-name="{{item.name}}">{{item.name}}{{item.isCommon ? ' ·通用' : ''}}</view>
+            <view wx:for="{{group.items}}" wx:key="name" class="hair-lib-tag {{item.selected ? 'active' : ''}}" bindtap="toggleLibTag" data-name="{{item.name}}">{{item.displayName || item.name}}{{item.isCommon ? ' ·' + tLibCommonTag : ''}}</view>
           </view>
           <view class="hair-lib-tip" wx:if="{{group.note}}">{{group.note}}</view>
         </view>
-        <view class="hair-lib-tip">先选款式，再点标签叠加，描述会自动拼接；再点一次取消。</view>
+        <view class="hair-lib-tip">{{tLibTagsTip}}</view>
       </view>
     </view>
 
     <!-- HAIR_COLOR_LIB_V2 色彩库：热门精选默认展示+更多展开，结构同发型库 -->
-    <view class="section-title color-lib-title">热门发色</view>
+    <view class="section-title color-lib-title">{{tColorHot}}</view>
     <scroll-view class="suggestions-scroll" scroll-x>
       <view class="suggestions-list">
         <view wx:for="{{featuredColors}}" wx:key="id" class="suggestion-card {{selectedColorName === item.name ? 'active' : ''}} {{item.is_pinned ? 'pinned' : ''}}" bindtap="selectHairColor" bindlongpress="onColorLongPress" data-id="{{item.id}}" data-name="{{item.name}}">
           <image wx:if="{{item.image}}" class="suggestion-thumb" src="{{item.image}}" mode="aspectFill"></image>
           <view wx:else class="suggestion-thumb color-swatch-lg" style="background: {{item.hex}}"></view>
-          <text class="suggestion-name">{{item.name}}</text>
-          <view wx:if="{{item.is_pinned}}" class="pin-badge">顶</view>
-          <view wx:if="{{item.is_custom}}" class="custom-badge">自</view>
+          <text class="suggestion-name">{{item.displayName || item.name}}</text>
+          <view wx:if="{{item.is_pinned}}" class="pin-badge">{{tPinBadge}}</view>
+          <view wx:if="{{item.is_custom}}" class="custom-badge">{{tCustomBadge}}</view>
         </view>
         <view class="suggestion-card add-card" bindtap="showAddColorDialog">
           <view class="suggestion-thumb add-thumb">+</view>
-          <text class="suggestion-name">添加自定义</text>
+          <text class="suggestion-name">{{tColorAddCustom}}</text>
         </view>
       </view>
     </scroll-view>
     <view class="hair-lib-toggle" bindtap="toggleColorCard">
-      <text>{{showColorCard ? '收起色彩库' : '更多发色（色彩库）'}}{{selectedColorName ? ' · 已选' + selectedColorName : ''}}</text>
+      <text>{{showColorCard ? tColorCollapse : tColorMore}}{{selectedColorName ? tColorSelectedSuffix + selectedColorDisplay : ''}}</text>
       <text class="hair-lib-arrow">{{showColorCard ? '▲' : '▼'}}</text>
     </view>
     <view class="hair-lib" wx:if="{{showColorCard}}">
-      <view class="hair-lib-pref-tip">长按发色卡可置顶到热门（最多5个）；点选与发型叠加，再点一次取消</view>
-      <input class="hair-lib-search" placeholder="搜索发色，如：奶茶、雾蓝、#8A6642" value="{{colorKeyword}}" bindinput="onColorSearchInput" confirm-type="search" />
+      <view class="hair-lib-pref-tip">{{tColorPinTip}}</view>
+      <input class="hair-lib-search" placeholder="{{tColorSearch}}" value="{{colorKeyword}}" bindinput="onColorSearchInput" confirm-type="search" />
       <scroll-view class="hair-lib-cats-scroll" scroll-x>
         <view class="hair-lib-cats">
-          <view wx:for="{{colorCategories}}" wx:key="*this" class="hair-lib-cat {{colorCategory === item ? 'active' : ''}}" bindtap="selectColorCategory" data-category="{{item}}">{{item}}</view>
+          <view wx:for="{{colorCategories}}" wx:key="value" class="hair-lib-cat {{colorCategory === item.value ? 'active' : ''}}" bindtap="selectColorCategory" data-category="{{item.value}}">{{item.label}}</view>
         </view>
       </scroll-view>
       <view class="hair-lib-grid" wx:if="{{colorItems.length}}">
         <view wx:for="{{colorItems}}" wx:key="id" class="hair-lib-card {{selectedColorName === item.name ? 'active' : ''}}" bindtap="selectHairColor" bindlongpress="onColorLongPress" data-id="{{item.id}}" data-name="{{item.name}}">
           <image wx:if="{{item.image}}" class="hair-lib-thumb hair-lib-thumb-icon" src="{{item.image}}" mode="aspectFill"></image>
           <view wx:else class="hair-lib-thumb color-swatch-lg" style="background: {{item.hex}}"></view>
-          <view wx:if="{{item.is_pinned}}" class="pin-badge">顶</view>
-          <view wx:if="{{item.is_custom}}" class="custom-badge">自</view>
-          <text class="hair-lib-name">{{item.name}}</text>
-          <text class="hair-lib-sub">{{item.category}} · {{item.hex}}</text>
+          <view wx:if="{{item.is_pinned}}" class="pin-badge">{{tPinBadge}}</view>
+          <view wx:if="{{item.is_custom}}" class="custom-badge">{{tCustomBadge}}</view>
+          <text class="hair-lib-name">{{item.displayName || item.name}}</text>
+          <text class="hair-lib-sub">{{item.displayCategory || item.category}} · {{item.hex}}</text>
         </view>
         <view class="hair-lib-card add-card" wx:if="{{colorCategory === '我的自定义'}}" bindtap="showAddColorDialog">
           <view class="hair-lib-thumb add-thumb">+</view>
-          <text class="hair-lib-name">添加自定义</text>
-          <text class="hair-lib-sub">上传图片/填色值</text>
+          <text class="hair-lib-name">{{tColorAddCustom}}</text>
+          <text class="hair-lib-sub">{{tColorUploadOrHex}}</text>
         </view>
       </view>
-      <view class="hair-lib-empty" wx:if="{{!colorItems.length}}">{{colorCategory === '我的自定义' ? '还没有自定义颜色，点上方「添加自定义」保存你喜欢的发色' : '没有找到这个发色，换个关键词试试'}}</view>
-      <view class="color-clear" wx:if="{{selectedColorName}}" bindtap="clearHairColor">取消发色（当前：{{selectedColorName}} {{selectedColorHex}}）</view>
+      <view class="hair-lib-empty" wx:if="{{!colorItems.length}}">{{colorCategory === '我的自定义' ? tColorNoCustom : tColorNoFound}}</view>
+      <view class="color-clear" wx:if="{{selectedColorName}}" bindtap="clearHairColor">{{tColorClearPrefix}}{{selectedColorDisplay}} {{selectedColorHex}}{{tColorClearSuffix}}</view>
     </view>
     <!-- HAIR_COLOR_LIB_V2 自定义颜色面板 -->
     <view class="edit-panel-mask" wx:if="{{showColorEditDialog}}" bindtap="closeColorEditDialog"></view>
     <view class="edit-panel {{showColorEditDialog ? 'show' : ''}}">
       <view class="edit-panel-handle"></view>
-      <view class="edit-panel-title">添加自定义颜色</view>
-      <input class="edit-panel-input" placeholder="颜色名称，如：我的奶茶棕" value="{{editColorName}}" bindinput="onEditColorNameInput" maxlength="20" confirm-type="done" adjust-position="{{false}}" />
-      <input class="edit-panel-input" placeholder="色值，如 #8A6642" value="{{editColorHex}}" bindinput="onEditColorHexInput" maxlength="7" confirm-type="done" adjust-position="{{false}}" />
+      <view class="edit-panel-title">{{tColorEditTitle}}</view>
+      <input class="edit-panel-input" placeholder="{{tColorNamePh}}" value="{{editColorName}}" bindinput="onEditColorNameInput" maxlength="20" confirm-type="done" adjust-position="{{false}}" />
+      <input class="edit-panel-input" placeholder="{{tColorHexPh}}" value="{{editColorHex}}" bindinput="onEditColorHexInput" maxlength="7" confirm-type="done" adjust-position="{{false}}" />
       <view class="edit-panel-reference">
-        <text class="edit-panel-reference-label">颜色图片（可选）</text>
+        <text class="edit-panel-reference-label">{{tColorImageOptional}}</text>
         <view class="edit-reference-upload" bindtap="chooseColorImage">
           <image wx:if="{{editColorImage}}" class="edit-reference-preview" src="{{editColorImage}}" mode="aspectFit"></image>
           <view wx:else class="edit-reference-placeholder"><text class="edit-reference-plus">+</text></view>
         </view>
       </view>
       <view class="edit-panel-actions">
-        <button class="edit-panel-btn cancel" bindtap="closeColorEditDialog">取消</button>
-        <button class="edit-panel-btn confirm" bindtap="confirmAddColor">确定</button>
+        <button class="edit-panel-btn cancel" bindtap="closeColorEditDialog">{{tCommonCancel}}</button>
+        <button class="edit-panel-btn confirm" bindtap="confirmAddColor">{{tCommonConfirm}}</button>
       </view>
     </view>
 
@@ -187,7 +187,7 @@
     <view class="edit-panel-title">{{editingSuggestion ? tEditHairstyle : tAddCustom}}</view>
     <input class="edit-panel-input" placeholder="{{tInputHairstylePlaceholder}}" value="{{editName}}" bindinput="onEditNameInput" maxlength="20" focus="{{inputFocus}}" confirm-type="done" bindconfirm="confirmEdit" adjust-position="{{false}}" />
     <view class="edit-panel-reference">
-      <text class="edit-panel-reference-label">参考图（可选）</text>
+      <text class="edit-panel-reference-label">{{tRefOptional}}</text>
       <view class="edit-reference-upload" bindtap="chooseEditReferenceImage">
         <image wx:if="{{editReferenceDisplayUrl}}" class="edit-reference-preview" src="{{editReferenceDisplayUrl}}" mode="aspectFit"></image>
         <view wx:else class="edit-reference-placeholder">
@@ -197,8 +197,8 @@
       </view>
     </view>
     <view class="edit-panel-actions">
-      <button class="edit-panel-btn cancel" bindtap="closeEditDialog">取消</button>
-      <button class="edit-panel-btn confirm" bindtap="confirmEdit">确定</button>
+      <button class="edit-panel-btn cancel" bindtap="closeEditDialog">{{tCommonCancel}}</button>
+      <button class="edit-panel-btn confirm" bindtap="confirmEdit">{{tCommonConfirm}}</button>
     </view>
   </view>
 
@@ -260,12 +260,12 @@
       <button class="action-btn share-btn" open-type="share">{{tShareSameStyle}}</button>
     </view>
     <!-- 短剧主角入口 -->
-    <button class="drama-entry-btn" bindtap="toggleDramaPanel">🎬 短剧主角 · 6秒短剧（{{isVip ? 600 : 800}}发丝）</button>
+    <button class="drama-entry-btn" bindtap="toggleDramaPanel">{{isVip ? tDramaEntryVip : tDramaEntry}}</button>
     <view class="drama-panel" wx:if="{{showDramaPanel}}">
       <!-- DRAMA_LIBRARY_V1 共用剧情仓库：精选10/抽卡/默认/搜索 -->
       <drama-picker selected="{{dramaTemplate}}" disabled="{{dramaGenerating}}" bind:select="selectDramaTemplate"></drama-picker>
-      <button class="drama-generate-btn" bindtap="generateDramaVideo" disabled="{{dramaGenerating}}">{{dramaGenerating ? '短剧生成中，请稍候...' : '生成我的短剧'}}（消耗{{isVip ? 600 : 800}}发丝）</button>
-      <view class="drama-tip">以你的新发型为主角生成6秒竖屏短剧，生成成功才扣{{isVip ? 600 : 800}}发丝</view>
+      <button class="drama-generate-btn" bindtap="generateDramaVideo" disabled="{{dramaGenerating}}">{{dramaGenerating ? tDramaGenerating : tDramaGenerateMine}}{{isVip ? tDramaCostVip : tDramaCost}}</button>
+      <view class="drama-tip">{{isVip ? tDramaTipVip : tDramaTip}}</view>
       
       <!-- 橙色机器人进度条 -->
       <view class="drama-progress-container" wx:if="{{dramaGenerating}}">
@@ -278,7 +278,7 @@
       </view>
       
       <video wx:if="{{dramaVideoUrl}}" class="drama-video" src="{{dramaVideoUrl}}" object-fit="contain" controls show-fullscreen-btn></video>
-      <button wx:if="{{dramaVideoUrl}}" class="drama-save-btn" bindtap="saveDramaVideo">保存短剧到相册</button>
+      <button wx:if="{{dramaVideoUrl}}" class="drama-save-btn" bindtap="saveDramaVideo">{{tDramaSaveAlbum}}</button>
       <button wx:if="{{dramaVideoUrl}}" class="drama-save-btn" open-type="share" data-share-kind="drama">{{tShareDrama}}</button>
     </view>
   </view>
